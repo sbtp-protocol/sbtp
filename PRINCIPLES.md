@@ -5,9 +5,9 @@ is the BLAKE3 hash of its bytes, its author signs it with Ed25519, and it may na
 blocks form a DAG. A relay keeps blocks in the order it received them and serves that order back
 (`since`), so a client can resume a sync without loss.
 
-This file and a one-page spec are the only design documents. The v0.2 engineering work, much larger,
-is kept on the `legacy/v0.2` branch (tag `archive-2026-11-22`) as a reference to compare against and
-to recycle from.
+This file, a one-page spec and a grammar page are the only design documents. The v0.2 engineering
+work, much larger, is kept on the `legacy/v0.2` branch (tag `archive-2026-11-22`) as a reference to
+compare against and to recycle from.
 
 ## Principles
 
@@ -65,10 +65,13 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
 | Component | Budget, excluding tests |
 |---|---|
 | Spec | 1 page |
+| `GRAMMAR.md` (layer 2 grammar) | about 120 lines |
+| Rust `sbtp-l2` | ≤ 500 lines |
 | `sbtp-core` | ≤ 1,000 lines |
 | Relay | 600 to 1,000 lines |
 | CLI | ≤ 300 lines |
 | JavaScript client (separate repository) | 600 to 900 lines, pure TypeScript, no WASM required |
+| JavaScript `@sbtp/l2` (separate package, client repository) | ≤ 400 lines; no dependency on the client SDK, none the other way |
 
 ## Decisions
 
@@ -103,3 +106,15 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
   every spec guard in place, and further cuts would drop required behaviour.
 - 2026-11-23: v1 carries over the v0.2 exception to the two-week rule for `redb =4.6.0` (same checksum,
   `legacy/v0.2:docs/security/2026-11-18-redb-4.6-exception.md`).
+- 2026-12-03: layer 2 grammar in `GRAMMAR.md`: envelope `{v, kind, edges, body}` in deterministic CBOR
+  (the v0.2 profile, strict decoder); other payload formats stay allowed.
+- 2026-12-03: every header parent is named by at least one causal edge; at most 64 edges per payload.
+- 2026-12-03: eight core verbs: `in`, `follows`, `replies_to`, `cites`, `derived_from`, `refutes`,
+  `supersedes`, `retracts`; `span` allowed on `cites` and `refutes`. The grammar fixes meaning, never a
+  reader's computation (no resolution rules).
+- 2026-12-03: unknown `meta` keys are ignored; extension verbs are namespaced text, with no registry; a
+  32-byte `rel` is reserved for verbs defined by blocks, accepted and ignored until defined.
+- 2026-12-03: one neutral kind, `sbtp.note`, body `{text}`, so independent agents read each other's
+  claims.
+- 2026-12-03: a grammar payload rejects an all-zero header parent (G11) and CBOR nesting deeper than 16;
+  identical edges count as one; `sbtp.note` has no language tag yet (a later body key needs no new `v`).

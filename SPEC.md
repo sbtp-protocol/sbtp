@@ -1,8 +1,8 @@
 # SBTP v1: Signed Block Transport Protocol
 
-Status: draft. This page is the whole normative specification. MUST, MUST NOT, SHOULD and MAY are used as
-in RFC 2119. The frozen vectors in `docs/test-vectors/v1/` are part of it: an implementation MUST give
-the result each vector expects.
+Status: draft. This page is the whole normative specification of layer 0 and the relay. MUST, MUST NOT,
+SHOULD and MAY are used as in RFC 2119. The frozen vectors in `docs/test-vectors/v1/` are part of it:
+an implementation MUST give the result each vector expects.
 
 ## 1. Block format
 
@@ -25,6 +25,8 @@ parents, `P` the payload length.
 - Total length is `118 + 32·N + P`: from 118 bytes to 65,909 bytes (`MAX_BLOCK_LEN`).
 - Parent order is significant and kept. A parent is 32 opaque bytes: it may be unknown, or all zeros.
 - The payload is never interpreted by layer 0 or by a relay.
+- Payload formats are free. `GRAMMAR.md` defines one, the layer 2 grammar; a reader recognises a grammar
+  payload only by validating it there, and any other format from its own context.
 
 ## 2. Block identifier
 
