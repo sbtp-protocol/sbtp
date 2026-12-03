@@ -1,0 +1,7 @@
+{
+  "name": "kind_one_label",
+  "parents": [],
+  "payload_hex": "a461760164626f647900646b696e6463646f6365656467657380",
+  "diag": "{\"v\": 1, \"body\": 0, \"kind\": \"doc\", \"edges\": []}",
+  "expected": "InvalidKind"
+}

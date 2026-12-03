@@ -243,7 +243,12 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "sbtp-core",
+ "sbtp-l2",
 ]
+
+[[package]]
+name = "sbtp-l2"
+version = "0.1.0"
 
 [[package]]
 name = "semver"

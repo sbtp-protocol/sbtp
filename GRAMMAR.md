@@ -116,36 +116,9 @@ Checks run in this order; the first failure gives the error.
 | 6 | G7 | `EdgeOrder` (a `p` lower than the previous one, or after a `block` edge), `UncoveredParent` |
 | 7 | §5, for `sbtp.note` | `BadNoteBody` |
 
+The test vectors are in `docs/test-vectors/l2-v1/`, described in `docs/test-vectors/README.md`.
+
 ## 7. Notes (non-normative)
 
 - A relay that denies a `retracts` or `supersedes` block (`451`) never announces it (`SPEC.md` §7): its
   readers keep seeing the target as live. A reader that needs retractions asks more than one relay.
-
-## 8. Test vectors (to create)
-
-Folder `docs/test-vectors/l2-v1/`. Each vector is `{name, parents: [hex], payload_hex, diag, expected}`,
-`expected` being `"valid"` or the error of §6. Names, by expected result:
-
-- `valid`: `no_parents_no_edges`; `one_in`; `note_claim` (the §5 example: two verbs on one parent,
-  `span`, `block` edge); `edges_64`; `extension_verb`; `unknown_single_label_verb`; `rel_32_bytes`;
-  `unknown_meta_key`; `span_on_refutes`; `span_on_in_ignored` (an undefined key on `in`);
-  `note_extra_body_key`; `unknown_sbtp_kind` (body not a map); `depth_16`.
-- Reader: `span_raw_text`, a `span` sliced from a raw UTF-8 target, expected the slice bytes.
-- §1: `empty`, `truncated`, `trailing_byte`, `reserved_info_28`, `non_shortest_int`,
-  `non_shortest_length`, `indefinite_array`, `float`, `tag`, `undefined`, `non_text_key`,
-  `unsorted_keys`, `duplicate_key`, `invalid_utf8`, `depth_17`.
-- `ZeroParent`: `zero_parent`. `BadEnvelope`: `not_a_map`, `missing_key`, `extra_key`.
-  `UnsupportedGrammarVersion`: `v_2`. `InvalidKind`: `kind_one_label`, `kind_uppercase`,
-  `kind_65_bytes`. `BadEdges`: `edges_map`. `TooManyEdges`: `edges_65`.
-- `EdgeShape`: `p_and_block`, `no_target`, `no_rel`, `extra_edge_key`. `EdgeTargetValue`: `p_negative`,
-  `block_31_bytes`. `ParentIndexOutOfRange`: `p_equals_n`. `BlockTargetIsParent`: `block_is_parent`.
-  `BadMeta`: `meta_empty`, `meta_not_map`. `InvalidVerb`: `rel_empty`, `rel_65_bytes`,
-  `rel_bad_label`, `rel_sbtp_prefix`, `rel_bytes_31`. `TargetFormNotAllowed`: `in_block`,
-  `retracts_block`, `refutes_block`. `BadSpan`: `span_length_0`, `span_negative`, `span_3_elements`,
-  `span_past_65535`.
-- `EdgeOrder`: `p_decreasing`, `causal_after_block`. `UncoveredParent`: `first_p_not_0`, `p_skips`,
-  `last_parent_missing`, `edges_empty_with_parent`. `BadNoteBody`: `note_text_missing`,
-  `note_text_bytes`, `note_body_array`.
-
-Each negative vector differs from a valid one in the targeted rule only, so it fails on that rule alone.
-Once the vectors exist, this list moves to the vector folder's README and this section points to it.

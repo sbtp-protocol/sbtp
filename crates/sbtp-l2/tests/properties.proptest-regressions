@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 044b9a708a7dfd7f65d1bf5bf9a8d83acea093ca970c3e57fa0b4ea7e622f7e3 # shrinks to plan = Plan { n: 0, causal: [], blocks: [([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], Unknown("in"))], kind: "a.a", body: Uint(0) }
