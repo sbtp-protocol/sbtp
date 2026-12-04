@@ -81,6 +81,14 @@ public, appear where useful. Events marked *throttled* can be triggered by any c
 gives at most one line per 60 seconds, and `suppressed=<n>` counts the lines dropped since the
 previous one (so `block_stored suppressed=900` means about 900 new blocks in that minute).
 
+The event names and their fields are an operator interface: adding one is free, but renaming or
+removing one is announced under "Changed log events" in the release notes of the `relay-v*` tag.
+`relay-v1.0.0-alpha.2` replaced the plain messages of alpha.1: `relay started` → `relay_started`,
+`relay stopping` → `relay_stopping`, `listening` → `event=listening`, `block stored` → `block_stored`,
+`block rejected` → `block_rejected`, `store error` → `store_error`, `disk quota reached, block
+refused` → `storage_full`, `deny list reloaded` → `deny_list_reloaded`, `deny list rejected, previous
+list kept` → `deny_list_rejected`. Alert rules that matched the old text must match the new names.
+
 | `event` | Level | Throttled | Meaning |
 |---|---|---|---|
 | `listening`, `relay_started`, `relay_stopping` | info | no | Start-up (`relay_id`, `min_pow`, `journal_days`) and shutdown. |
