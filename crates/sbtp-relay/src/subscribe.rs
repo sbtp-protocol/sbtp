@@ -17,6 +17,7 @@ use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::{Instant, interval_at, sleep_until, timeout};
 
 use crate::http::{Reply, check_position, error, params, rate_limited};
+use crate::log::throttled;
 use crate::store::Page;
 use crate::{ClientKey, Live, MAX_SUBSCRIPTIONS_PER_IP, Relay};
 
@@ -122,7 +123,7 @@ impl Feed {
             let page = self.read.get_or_insert_with(|| spawn_blocking(page)).await;
             self.read = None;
             let Ok(Ok(page)) = page else {
-                tracing::error!("store error during catch-up");
+                throttled!(self.relay.throttle, error, "store_error", during = %"catch_up");
                 return Err(RELAY_ERROR);
             };
             self.last = page.since;
@@ -181,6 +182,9 @@ async fn session(mut socket: WebSocket, mut feed: Feed) {
             },
         }
     };
+    if code == TOO_SLOW {
+        throttled!(feed.relay.throttle, info, "subscriber_too_slow");
+    }
     let close = Message::Close(Some(CloseFrame {
         code,
         reason: "".into(),

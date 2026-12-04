@@ -1,9 +1,11 @@
 //! HTTP routes (SPEC §5), the per-request guards (SPEC §7) and the CORS headers.
 
 use std::fmt::Write as _;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::log::throttled;
 
 use axum::Extension;
 use axum::Router;
@@ -28,10 +30,16 @@ use crate::{MAX_FUTURE_MS, MAX_QUERY_LIMIT, MAX_SUBSCRIPTIONS_PER_IP, REQUESTS_P
 /// A handler's result: its early exits are error responses.
 pub type Reply = Result<Response, Response>;
 
-/// spec §5: an error response, `{ "error": name }`. Names are fixed ASCII identifiers.
-pub fn error(status: StatusCode, name: &str) -> Response {
-    json(status, format!("{{\"error\":\"{name}\"}}"))
+/// spec §5: an error response, `{ "error": name }`. Names are fixed ASCII identifiers, kept
+/// as an extension for the log line of [`guard`].
+pub fn error(status: StatusCode, name: &'static str) -> Response {
+    let mut response = json(status, format!("{{\"error\":\"{name}\"}}"));
+    response.extensions_mut().insert(ErrorName(name));
+    response
 }
+
+#[derive(Clone, Copy)]
+struct ErrorName(&'static str);
 
 /// spec §7: `429 RateLimited` with `Retry-After` in seconds.
 pub fn rate_limited(seconds: u64) -> Response {
@@ -54,10 +62,10 @@ pub async fn blocking<T: Send + 'static>(
     relay: &Arc<Relay>,
     f: impl FnOnce(&Relay) -> Result<T, redb::Error> + Send + 'static,
 ) -> Result<T, Response> {
-    let relay = Arc::clone(relay);
-    let result = tokio::task::spawn_blocking(move || f(&relay).map_err(|e| e.to_string())).await;
+    let shared = Arc::clone(relay);
+    let result = tokio::task::spawn_blocking(move || f(&shared).map_err(|e| e.to_string())).await;
     result.map_err(|e| e.to_string()).flatten().map_err(|e| {
-        tracing::error!(error = e, "store error");
+        throttled!(relay.throttle, error, "store_error", error = e);
         error(StatusCode::SERVICE_UNAVAILABLE, "Unavailable")
     })
 }
@@ -95,12 +103,22 @@ async fn guard(State(relay): State<Arc<Relay>>, req: Request, next: Next) -> Res
     } else {
         limited(&relay, req, next).await.unwrap_or_else(|r| r)
     };
+    // The refusals an operator alerts on (deploy/README.md), throttled: a client triggers them.
+    let error = response.extensions().get::<ErrorName>().map(|e| e.0);
+    match response.status().as_u16() {
+        429 => throttled!(relay.throttle, info, "rate_limited", error),
+        451 => throttled!(relay.throttle, info, "denied", error),
+        503 => throttled!(relay.throttle, warn, "unavailable", error),
+        507 => throttled!(relay.throttle, warn, "storage_full", error),
+        _ => {}
+    }
     (CORS, response).into_response()
 }
 
 /// spec §7: per-client rate and concurrency, then the global request cap.
 async fn limited(relay: &Relay, mut req: Request, next: Next) -> Reply {
-    let key = client_key(relay, &req);
+    let (ip, peer) = client_ip(relay, &req);
+    let key = ClientKey::from(ip);
     let factor = relay.factor(key);
     let (f, max) = (
         f64::from(factor),
@@ -114,25 +132,31 @@ async fn limited(relay: &Relay, mut req: Request, next: Next) -> Reply {
         .try_acquire()
         .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "Unavailable"))?;
     req.extensions_mut().insert(key);
+    req.extensions_mut().insert(ip);
+    req.extensions_mut().insert(Peer(peer));
     Ok(next.run(req).await)
 }
 
-/// The client address: the last entry of the proxy's header when configured, else the peer.
-fn client_key(relay: &Relay, req: &Request) -> ClientKey {
+/// The TCP peer, journaled next to the client address: behind the proxy it is always the proxy,
+/// so any other peer exposes a forged header (review R-M-1).
+#[derive(Clone, Copy)]
+struct Peer(IpAddr);
+
+/// The client address (the last entry of the proxy's header when configured, else the peer)
+/// and the peer.
+fn client_ip(relay: &Relay, req: &Request) -> (IpAddr, IpAddr) {
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0.ip());
+        .map_or(std::net::Ipv4Addr::UNSPECIFIED.into(), |c| c.0.ip())
+        .to_canonical();
     let header = relay.config.client_ip_header.as_ref();
     let last = header.and_then(|name| req.headers().get_all(name).iter().next_back());
     let entry = last.and_then(|v| Some(v.to_str().ok()?.rsplit(',').next()?.trim()));
     // A bare address, or `ip:port` and `[v6]:port` as some proxies write it.
     let parse = |e: &str| e.parse().or(e.parse().map(|s: SocketAddr| s.ip())).ok();
-    entry
-        .and_then(parse)
-        .or(peer)
-        .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into())
-        .into()
+    let client = entry.and_then(parse).unwrap_or(peer).to_canonical();
+    (client, peer)
 }
 
 fn now_ms() -> u64 {
@@ -144,7 +168,7 @@ fn now_ms() -> u64 {
 
 /// Status of a §4 rejection on `PUT` (spec §5 table).
 fn rejected(e: BlockError) -> Response {
-    tracing::debug!(error = e.name(), "block rejected");
+    tracing::debug!(event = %"block_rejected", error = e.name());
     let status = match e {
         BlockError::InvalidPublicKey | BlockError::InvalidSignature => {
             StatusCode::UNPROCESSABLE_ENTITY
@@ -157,6 +181,8 @@ fn rejected(e: BlockError) -> Response {
 async fn put_block(
     State(relay): State<Arc<Relay>>,
     Extension(key): Extension<ClientKey>,
+    Extension(ip): Extension<IpAddr>,
+    Extension(Peer(peer)): Extension<Peer>,
     headers: HeaderMap,
     body: Body,
 ) -> Reply {
@@ -194,8 +220,12 @@ async fn put_block(
             Err(e) => return Ok(Err(rejected(e))),
         };
         let id = *block.block_id();
-        let quota = relay.config.max_store_bytes;
-        let put = relay.store.put(&block, quota, |position| {
+        let journal = relay.journal.as_ref();
+        // The journal shares the quota, so that it can never fill the disk on its own.
+        let used = journal.map_or(0, crate::journal::Journal::bytes);
+        let quota = relay.config.max_store_bytes.saturating_sub(used);
+        let record = || journal.map_or(Ok(()), |j| j.record(SystemTime::now(), &id, ip, peer));
+        let put = relay.store.put(&block, quota, record, |position| {
             let frame = [&position.to_be_bytes()[..], &bytes].concat().into();
             // No receiver is not an error: nobody is subscribed.
             let _ = relay.live.send(Live {
@@ -207,12 +237,15 @@ async fn put_block(
         Ok(match put {
             Put::Existing => Ok(StatusCode::OK.into_response()),
             Put::Denied(name) => Err(error(StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS, name)),
-            Put::Full => {
-                tracing::warn!("disk quota reached, block refused");
-                Err(error(StatusCode::INSUFFICIENT_STORAGE, "StorageFull"))
+            Put::Full => Err(error(StatusCode::INSUFFICIENT_STORAGE, "StorageFull")),
+            // The operator keeps a record of what it stores: an unrecorded block is refused,
+            // never stored silently; `503` is transient (spec §7), so the client retries.
+            Put::Unrecorded(e) => {
+                throttled!(relay.throttle, error, "journal_failed", error = %e);
+                Err(error(StatusCode::SERVICE_UNAVAILABLE, "Unavailable"))
             }
             Put::Stored(position) => {
-                tracing::info!(block = %id, position, "block stored");
+                throttled!(relay.throttle, info, "block_stored", block = %id, position);
                 let location = format!("/sbtp/v1/block/{id}");
                 Ok((StatusCode::CREATED, [(LOCATION, location)]).into_response())
             }
