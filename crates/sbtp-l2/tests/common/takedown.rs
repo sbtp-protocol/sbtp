@@ -58,10 +58,15 @@ fn euros(n: usize) -> String {
     s
 }
 
-/// A notice over two parents whose target edge on parent 1 has the given `rel`.
+/// A notice over two parents whose target edge on parent 1 has the given `rel`, plus a valid
+/// `block` target: dropping the defective edge instead of rejecting the notice would leave it valid.
 fn notice_target(rel: C) -> Built {
     let edge = m(vec![("p", u(1)), ("rel", rel)]);
-    notice(2, vec![edge], nbody("deny", "illegal", vec![]))
+    notice(
+        2,
+        vec![edge, be(blk(1), "cites")],
+        nbody("deny", "illegal", vec![]),
+    )
 }
 
 /// An erase request over two parents whose edge on parent 1 has the given `rel`.
@@ -137,7 +142,8 @@ pub fn cases() -> Vec<Case> {
         }),
         case("notice_target_not_cites", "BadNotice", |bad| {
             let target = pe(1, if bad { "derived_from" } else { "cites" });
-            notice(2, vec![target], nbody("deny", "illegal", vec![]))
+            let other = be(blk(1), "cites"); // a valid second target
+            notice(2, vec![target, other], nbody("deny", "illegal", vec![]))
         }),
         case("notice_no_target", "BadNotice", |bad| {
             let targets = if bad {
@@ -156,11 +162,8 @@ pub fn cases() -> Vec<Case> {
         }),
         case("notice_key_31_bytes", "BadNotice", |bad| {
             let k = if bad { key(0)[..31].to_vec() } else { key(0) };
-            notice(
-                1,
-                vec![],
-                nbody("deny", "illegal", vec![("keys", a(vec![C::B(k)]))]),
-            )
+            let body = nbody("deny", "illegal", vec![("keys", a(vec![C::B(k)]))]);
+            notice(1, vec![be(blk(1), "cites")], body) // a valid block target besides the key
         }),
         case("notice_keys_65", "BadNotice", |bad| {
             let n = if bad { 65 } else { 64 };
@@ -248,11 +251,13 @@ pub fn cases() -> Vec<Case> {
         }),
         case("notice_keys_empty", "BadNotice", |bad| {
             let n = if bad { 0 } else { 1 };
-            notice(1, vec![], nbody("deny", "illegal", vec![("keys", keys(n))]))
+            let body = nbody("deny", "illegal", vec![("keys", keys(n))]);
+            notice(1, vec![be(blk(1), "cites")], body) // a valid block target besides the keys
         }),
         case("notice_keys_not_array", "BadNotice", |bad| {
             let k = pick(bad, C::B(key(0)), a(vec![C::B(key(0))]));
-            notice(1, vec![], nbody("deny", "illegal", vec![("keys", k)]))
+            let body = nbody("deny", "illegal", vec![("keys", k)]);
+            notice(1, vec![be(blk(1), "cites")], body) // a valid block target besides the keys
         }),
         case("notice_ref_empty", "BadNotice", |bad| {
             let r = if bad { "" } else { "r" };
