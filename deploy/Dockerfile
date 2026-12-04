@@ -30,22 +30,37 @@ RUN cargo build --release --locked -p sbtp-relay --bin sbtp-relay \
 FROM scratch AS export
 COPY --from=build /out/sbtp-relay /sbtp-relay
 
-# The notice follower (crates/sbtp-follower, TAKEDOWN.md §4), from the same sources and cache:
-#   docker build -f deploy/Dockerfile --target follower -t sbtp-follower .
-# It needs the `sbtp-l2` takedown API (feature `l2-takedown`): this stage builds once that API is
-# in the tree. See deploy/README.md, "Notice follower".
+# The notice follower (crates/sbtp-follower, TAKEDOWN.md §4), from the same sources and cache.
+# See deploy/README.md, "Notice follower". Two images:
+#   docker build -f deploy/Dockerfile --target follower -t sbtp-follower .        # alone
+#   docker build -f deploy/Dockerfile --target relay-follower -t sbtp-relay-follower .  # combined
 FROM build AS build-follower
-RUN cargo build --release --locked -p sbtp-follower --features l2-takedown --bin sbtp-follower \
+RUN cargo build --release --locked -p sbtp-follower --bin sbtp-follower \
  && cp target/release/sbtp-follower /out/sbtp-follower
 
-# Same base and user as the relay, so it reads and replaces the relay's `deny.txt` on the shared
-# data volume. Its configuration is mounted read-only at /etc/sbtp/follower.conf.
+# The follower alone, next to a relay container: same base and user as the relay, so it reads
+# and replaces the relay's `deny.txt` on the shared data volume. Its configuration is mounted
+# read-only at /etc/sbtp/follower.conf.
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS follower
 COPY --from=build-follower /out/sbtp-follower /usr/local/bin/sbtp-follower
 USER 65532:65532
 VOLUME ["/data"]
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/usr/local/bin/sbtp-follower", "/etc/sbtp/follower.conf"]
+
+# Relay and follower in one process (`--with-relay`): the relay as in the `runtime` stage below
+# (same `SBTP_*` settings, data volume and port), the follower configuration mounted read-only at
+# /etc/sbtp/follower.conf. A follower failure is logged and retried; it never stops the relay.
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS relay-follower
+COPY --from=build-follower /out/sbtp-follower /usr/local/bin/sbtp-follower
+COPY --from=build --chown=65532:65532 --chmod=0700 /out/data /data
+USER 65532:65532
+ENV SBTP_LISTEN=0.0.0.0:8080 \
+    SBTP_DATA_DIR=/data
+VOLUME ["/data"]
+EXPOSE 8080
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/local/bin/sbtp-follower", "--with-relay", "/etc/sbtp/follower.conf"]
 
 # The relay runtime stays the last stage, so a build without `--target` still gives the relay.
 # Runtime: no shell, no package manager, no libc (a dynamically linked binary would not start).

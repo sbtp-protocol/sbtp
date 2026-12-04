@@ -2,8 +2,7 @@
 //! the follower never parses the grammar itself.
 
 /// What one valid takedown block decides, its targets resolved to identifiers.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Decision {
+pub(crate) enum Decision {
     /// `sbtp.erase_request`: the retracted targets (E1).
     Erase(Vec<[u8; 32]>),
     /// `sbtp.notice`.
@@ -11,8 +10,7 @@ pub enum Decision {
 }
 
 /// An `sbtp.notice` body and targets (N2 to N4).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Notice {
+pub(crate) struct Notice {
     /// `action`: `true` for `deny`, `false` for `undeny`.
     pub deny: bool,
     /// `category`, an `[a-z][a-z0-9_]*` label.
@@ -27,11 +25,6 @@ pub struct Notice {
 
 /// Reads a block's payload against its header parents: `None` when it is not a valid takedown
 /// block (`GRAMMAR.md` §6 with `TAKEDOWN.md` §3).
-pub type Decode = fn(&[[u8; 32]], &[u8]) -> Option<Decision>;
-
-/// The [`Decode`] of the binary, on the `sbtp-l2` takedown API.
-#[cfg(feature = "l2-takedown")]
-#[must_use]
 pub fn decode(parents: &[[u8; 32]], payload: &[u8]) -> Option<Decision> {
     use sbtp_l2::{Action, BlockTarget};
     let envelope = sbtp_l2::validate(parents, payload).ok()?;

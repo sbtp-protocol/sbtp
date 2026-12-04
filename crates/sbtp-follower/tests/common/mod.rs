@@ -1,9 +1,5 @@
 //! Test harness: in-process relays on loopback ports with temporary stores, a follower on its
 //! own thread, and a builder of grammar blocks. Keys come from public seeds only.
-//!
-//! Until the `sbtp-l2` takedown API lands, `stand_in` plays its part: each takedown block built
-//! here is recorded with the decision it carries, and `stand_in` runs the real grammar check
-//! (`sbtp_l2::validate`) then returns the recorded decision. It parses no takedown body.
 
 #![allow(
     dead_code,
@@ -13,34 +9,19 @@
 )]
 #![allow(missing_docs)]
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use sbtp_core::{BlockId, SigningKey, UnsignedBlock};
-use sbtp_follower::{Decision, Notice};
 use sbtp_l2::cbor::Value;
 use sbtp_l2::{NewEdge, Rel, Target};
 use tempfile::TempDir;
 
 /// Proof of work of the test relays: cheap to mine in a debug build.
 const TEST_POW: u32 = 8;
-
-type Key = (Vec<[u8; 32]>, Vec<u8>);
-static RECORDED: LazyLock<Mutex<HashMap<Key, Decision>>> = LazyLock::new(Mutex::default);
-
-/// The stand-in `Decode`: the real grammar check, then the recorded decision.
-pub fn stand_in(parents: &[[u8; 32]], payload: &[u8]) -> Option<Decision> {
-    sbtp_l2::validate(parents, payload).ok()?;
-    RECORDED
-        .lock()
-        .unwrap()
-        .get(&(parents.to_vec(), payload.to_vec()))
-        .cloned()
-}
 
 /// Fields drop in order: the relay stops before its directory is removed.
 pub struct Relay {
@@ -76,29 +57,12 @@ impl Relay {
     }
 
     pub fn put(&self, block: &[u8]) {
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .build();
-        let agent: ureq::Agent = agent.into();
-        let reply = agent
-            .put(&format!("{}/sbtp/v1/block", self.url))
-            .send(block)
-            .unwrap();
-        assert!(
-            matches!(reply.status().as_u16(), 200 | 201),
-            "{}",
-            reply.status()
-        );
+        put(&self.url, block);
     }
 
     /// The status of `GET /block/{id}`.
     pub fn status(&self, id: &[u8; 32]) -> u16 {
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .build();
-        let agent: ureq::Agent = agent.into();
-        let url = format!("{}/sbtp/v1/block/{}", self.url, BlockId(*id));
-        agent.get(&url).call().unwrap().status().as_u16()
+        status(&self.url, id)
     }
 }
 
@@ -128,7 +92,7 @@ impl Follower {
         let config = sbtp_follower::Config::parse(&text).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
-        let thread = std::thread::spawn(move || sbtp_follower::run(config, stand_in, &flag));
+        let thread = std::thread::spawn(move || sbtp_follower::run(config, &flag));
         Self {
             stop,
             thread: Some(thread),
@@ -219,10 +183,6 @@ pub fn erase(seed: u8, targets: &[[u8; 32]]) -> ([u8; 32], Vec<u8>) {
         .collect();
     let body = Value::Map(Vec::new());
     let payload = sbtp_l2::encode(targets, "sbtp.erase_request", &edges, &body).unwrap();
-    RECORDED.lock().unwrap().insert(
-        (targets.to_vec(), payload.clone()),
-        Decision::Erase(targets.to_vec()),
-    );
     block(seed, targets, &payload)
 }
 
@@ -254,17 +214,6 @@ pub fn notice(
         ));
     }
     let payload = sbtp_l2::encode(&all, "sbtp.notice", &edges, &Value::Map(body)).unwrap();
-    let decision = Decision::Notice(Notice {
-        deny,
-        category: "other".into(),
-        reference: Some("case-1".into()),
-        blocks: parents.iter().chain(others).copied().collect(),
-        keys: keys.to_vec(),
-    });
-    RECORDED
-        .lock()
-        .unwrap()
-        .insert((all.clone(), payload.clone()), decision);
     block(seed, &all, &payload)
 }
 
@@ -276,4 +225,30 @@ pub fn issuer(seed: u8, feed_root: [u8; 32], policy: &str, source: &Relay) -> St
         hex(&feed_root),
         source.url
     )
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into()
+}
+
+/// `PUT` a block to the relay at `url`, which must accept it.
+pub fn put(url: &str, block: &[u8]) {
+    let reply = agent()
+        .put(&format!("{url}/sbtp/v1/block"))
+        .send(block)
+        .unwrap();
+    assert!(
+        matches!(reply.status().as_u16(), 200 | 201),
+        "{}",
+        reply.status()
+    );
+}
+
+/// The status of `GET /block/{id}` on the relay at `url`.
+pub fn status(url: &str, id: &[u8; 32]) -> u16 {
+    let url = format!("{url}/sbtp/v1/block/{}", BlockId(*id));
+    agent().get(&url).call().unwrap().status().as_u16()
 }

@@ -25,30 +25,23 @@ pub struct Stream(pub String, pub Option<[u8; 32]>, pub Option<usize>);
 /// `GET url`: the status and at most `max` bytes of body; relay answers are untrusted.
 /// SPEC §7: after a `429` it waits `Retry-After` (1 s without it), so nobody repeats sooner.
 pub fn get(url: &str, max: u64) -> Result<(u16, Vec<u8>), String> {
-    let config = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .proxy(None);
-    // SPEC §5: a client MUST NOT follow a redirect.
-    let config = config
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(30)));
-    let agent: ureq::Agent = config.build().into();
+    let builder = ureq::Agent::config_builder().http_status_as_error(false);
+    let builder = builder.proxy(None).max_redirects(0); // SPEC §5: never follow a redirect
+    let timeout = Some(Duration::from_secs(30));
+    let agent: ureq::Agent = builder.timeout_global(timeout).build().into();
     let mut reply = agent.get(url).call().map_err(|e| e.to_string())?;
     let status = reply.status().as_u16();
     if status == 429 {
-        let after = reply
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok());
-        let after = after.and_then(|v| v.trim().parse().ok()).unwrap_or(1);
+        let after = reply.headers().get("retry-after").map(|v| v.to_str());
+        let after = after.and_then(|v| v.ok()?.trim().parse().ok()).unwrap_or(1);
         std::thread::sleep(Duration::from_secs(after).min(MAX_BACKOFF));
     }
     let body = reply.body_mut().with_config().limit(max.saturating_add(1));
     let body = body.read_to_vec().map_err(|e| e.to_string())?;
-    let small = body.len() as u64 <= max;
-    small
-        .then_some((status, body))
-        .ok_or_else(|| "body too large".into())
+    if body.len() as u64 > max {
+        return Err("body too large".into());
+    }
+    Ok((status, body))
 }
 
 /// The block `id` from `relay`, valid under SPEC §4 with R1; `None` when not served.

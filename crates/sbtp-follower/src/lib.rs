@@ -21,9 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::Duration;
 
-#[cfg(feature = "l2-takedown")]
-pub use decision::decode;
-pub use decision::{Decision, Decode, Notice};
+use decision::{Decision, Notice, decode};
 use sbtp_core::{BlockId, MAX_BLOCK_LEN};
 use stream::Stream;
 
@@ -58,6 +56,16 @@ pub struct Config {
 }
 
 impl Config {
+    /// Reads and parses the configuration file at `path`.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read, or [`Config::parse`] fails.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
+        Self::parse(&text?)
+    }
+
     /// Parses the configuration file text.
     ///
     /// # Errors
@@ -106,7 +114,7 @@ impl Config {
 /// # Errors
 ///
 /// The state directory cannot be created, or every stream stopped.
-pub fn run(config: Config, decode: Decode, stop: &Arc<AtomicBool>) -> Result<(), String> {
+pub fn run(config: Config, stop: &Arc<AtomicBool>) -> Result<(), String> {
     std::fs::create_dir_all(&config.state_dir).map_err(|e| e.to_string())?;
     let (tx, rx) = sync_channel(64);
     let feeds = config.issuers.iter().enumerate();
@@ -117,7 +125,7 @@ pub fn run(config: Config, decode: Decode, stop: &Arc<AtomicBool>) -> Result<(),
         std::thread::spawn(move || stream::follow(&s, &tx, &stop));
     }
     drop(tx);
-    let f = &mut Follower(config, decode, BTreeSet::new());
+    let f = &mut Follower(config, BTreeSet::new());
     while !stop.load(Ordering::Relaxed) {
         let (issuer, block) = match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(event) => event,
@@ -138,8 +146,38 @@ pub fn run(config: Config, decode: Decode, stop: &Arc<AtomicBool>) -> Result<(),
     Ok(())
 }
 
-/// Configuration, decoder, and the erase targets not held yet (F4): (target, key, request).
-struct Follower(Config, Decode, BTreeSet<(Id, Id, Id)>);
+/// Combined mode: the relay (`sbtp_relay::run` on `listener` until `shutdown`) and the follower
+/// of the configuration file at `path`, in one process. The follower runs on its own threads and
+/// is restarted (configuration re-read) 5 s after it fails or panics, so it never stops the relay.
+///
+/// # Errors
+///
+/// The relay fails.
+pub async fn with_relay(
+    path: &Path,
+    relay: sbtp_relay::Config,
+    listener: tokio::net::TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), String> {
+    let (path, stop) = (path.to_owned(), Arc::new(AtomicBool::new(false)));
+    let flag = Arc::clone(&stop);
+    std::thread::spawn(move || {
+        while !flag.load(Ordering::Relaxed) {
+            let (path, stop) = (path.clone(), Arc::clone(&flag));
+            let ended = std::thread::spawn(move || run(Config::load(&path)?, &stop)).join();
+            let ended = ended.unwrap_or_else(|_| Err("panic".into()));
+            let Err(error) = ended else { continue };
+            tracing::error!(%error, "follower failed, restarting in 5 s; the relay goes on");
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    });
+    let served = sbtp_relay::run(listener, relay, shutdown).await;
+    stop.store(true, Ordering::Relaxed); // the follower ends with the relay
+    served.map_err(|e| e.to_string())
+}
+
+/// Configuration, and the erase targets not held yet (F4): (target, key, request).
+struct Follower(Config, BTreeSet<(Id, Id, Id)>);
 
 impl Follower {
     /// Applies one valid block, read from `issuer`'s feed or from an unfiltered stream.
@@ -150,23 +188,20 @@ impl Follower {
         let (id, key) = (block.block_id().0, *block.pubkey());
         // F4: a pending target arrived; denied only under its request's key.
         let from = (id, [0; 32], [0; 32]);
-        let arrived: Vec<_> = self.2.range(from..).take_while(|p| p.0 == id).collect();
+        let arrived: Vec<_> = self.1.range(from..).take_while(|p| p.0 == id).collect();
         if !arrived.is_empty() {
             let mine = arrived.iter().filter(|p| p.1 == key);
             let lines: Vec<_> = mine.map(|p| erase_line(&id, &p.2)).collect();
             self.edit(&lines, |_| false)?;
-            self.2.retain(|p| p.0 != id);
+            self.1.retain(|p| p.0 != id);
         }
         let parents: Vec<Id> = block.parents().iter().map(|p| p.0).collect();
-        let issuer = issuer.and_then(|i| self.0.issuers.get(i));
-        match ((self.1)(&parents, block.payload()), issuer) {
-            (Some(Decision::Erase(targets)), None) => self.erase(id, key, &targets),
-            // F3: only the issuer's own notices, on its own feed root.
-            (Some(Decision::Notice(n)), Some(is))
-                if is.0 == key && parents.first() == Some(&is.1) =>
-            {
-                self.notice(id, key, is.2, &n)
-            }
+        let feed = issuer.and_then(|i| self.0.issuers.get(i));
+        // F3: only the issuer's own notices, on its own feed root.
+        let trusted = feed.filter(|is| is.0 == key && parents.first() == Some(&is.1));
+        match (decode(&parents, block.payload()), feed.is_some(), trusted) {
+            (Some(Decision::Erase(targets)), false, _) => self.erase(id, key, &targets),
+            (Some(Decision::Notice(n)), _, Some(is)) => self.notice(id, key, is.2, &n),
             _ => Ok(()),
         }
     }
@@ -181,7 +216,7 @@ impl Follower {
             match held.as_deref().map(sbtp_core::parse) {
                 Some(Ok(b)) if *b.pubkey() == key => deny.push(erase_line(t, &request)),
                 Some(_) => {} // another author's block: never denied because of this request
-                None if self.2.len() < MAX_PENDING => _ = self.2.insert((*t, key, request)),
+                None if self.1.len() < MAX_PENDING => _ = self.1.insert((*t, key, request)),
                 None => tracing::warn!(request = %hex(&request), "too many pending targets"),
             }
         }
@@ -220,9 +255,7 @@ impl Follower {
         if text.lines().any(|l| l.starts_with(&head)) {
             return Ok(());
         }
-        // TAKEDOWN §2: an unknown category is read as `other`.
-        let known = ["illegal", "terrorist", "erasure", "other"].contains(&n.category.as_str());
-        let category = if known { n.category.as_str() } else { "other" };
+        let category = &n.category; // `sbtp-l2` reads an unknown one as `other` (TAKEDOWN §2)
         let reference = n.reference.as_deref().unwrap_or_default().escape_default();
         let action = if n.deny { "deny" } else { "undeny" };
         let head = format!("{head} category {category} ref \"{reference}\" {action}");

@@ -7,7 +7,9 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{Follower, Relay, block, erase, hex, issuer, note, notice, pubkey, read, wait_for};
+use common::{
+    Follower, Relay, block, erase, hex, issuer, note, notice, pubkey, put, read, status, wait_for,
+};
 use tempfile::TempDir;
 
 fn has(path: &Path, needle: &str) -> bool {
@@ -252,4 +254,53 @@ fn config_rejects_bad_lines() {
         assert!(!parse(&format!("{base}{bad}")), "{bad}");
     }
     assert!(!parse("deny_file /d\nstate_dir /s\n"));
+}
+
+/// Combined mode: relay and follower in one process. A follower that cannot start (its state
+/// directory is a file) never stops the relay, and is restarted with its configuration re-read.
+#[test]
+fn combined_mode_isolates_the_follower() {
+    let (dir, state) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
+    let listener = listener.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let mut relay = sbtp_relay::Config::new(dir.path().to_path_buf());
+    relay.min_pow_difficulty = 8;
+    relay.deny_reload = Duration::from_millis(50);
+    let deny = dir.path().join("deny.txt");
+    let blocker = state.path().join("a-file");
+    std::fs::write(&blocker, "").unwrap();
+    let config = state.path().join("follower.conf");
+    let text = |state: &Path| {
+        let (deny, state) = (deny.display(), state.display());
+        format!("deny_file {deny}\nstate_dir {state}\nown_relay {url}\n")
+    };
+    std::fs::write(&config, text(&blocker.join("state"))).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let path = config.clone();
+    let served = runtime.spawn(async move {
+        let shutdown = async {
+            let _ = stopped.await;
+        };
+        sbtp_follower::with_relay(&path, relay, listener, shutdown).await
+    });
+
+    // The follower fails; the relay serves.
+    let (target, target_bytes) = note(1, "target");
+    put(&url, &target_bytes);
+    let (request, request_bytes) = erase(1, &[target]);
+    put(&url, &request_bytes);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(status(&url, &target), 200);
+    assert!(!has(&deny, &hex(&target)));
+
+    // Fixed configuration: the restarted follower applies the request.
+    std::fs::write(&config, text(state.path())).unwrap();
+    wait_for("the restarted follower", || {
+        has(&deny, &erase_line(&target, &request))
+    });
+    wait_for("451", || status(&url, &target) == 451);
+    let _ = stop.send(());
+    runtime.block_on(served).unwrap().unwrap();
 }
