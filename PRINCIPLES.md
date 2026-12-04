@@ -73,7 +73,7 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
 | CLI | ≤ 300 lines |
 | JavaScript client (separate repository) | 600 to 900 lines, pure TypeScript, no WASM required |
 | JavaScript `@sbtp/l2` (separate package, client repository) | ≤ 460 lines; no dependency on the client SDK, none the other way |
-| Notice follower `sbtp-follower` (separate or combined with the relay) | ≤ 450 lines (last raise) |
+| Notice follower `sbtp-follower` (separate or combined with the relay) | ≤ 500 lines |
 
 ## Decisions
 
@@ -146,3 +146,5 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
 - 2026-12-04: relay budget raised from 1,000 to 1,500 lines (owner) for operator logging and a
   submission journal (block id, client address, time) kept a configurable number of days, operator-only,
   so a relay is answerable as a host whatever proxy sits in front of it.
+- 2026-12-04: follower budget raised from 450 to 500 lines (owner) to fix an erasure lost when its target
+  was already denied by a notice.
