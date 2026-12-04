@@ -153,3 +153,81 @@ E1 is therefore redundant with G10; the vector is still correct and single-defec
 - The JavaScript implementation: does not exist yet; differential risk assessed from the vectors only.
 - Fuzzing was a single 240-second seeded run, not a long campaign; no coverage report.
 - `sbtp-core` and the relay: unchanged by this diff, not re-reviewed.
+
+## Re-review 2026-12-04
+
+Scope: `git diff b5030fe..22d4e77` (`ae280ef` TAKEDOWN.md A1 to A6, `22d4e77` 25 new vectors).
+
+### Verdict
+
+- `crates/sbtp-l2/src/`, `fuzz/`, both lockfiles and `l2-v1/` are byte-identical to `b5030fe`; the 22
+  earlier `takedown-v1/` files are unchanged (only additions in the directory). `cargo test -p sbtp-l2`
+  passes; `gen_vectors -- --check` gives `l2-v1: 84`, `takedown-v1: 47`, 0 failures.
+- The spec sentences are coherent with `GRAMMAR.md` and with the code (details below).
+- **M1 is only partly closed. `takedown-v1` may not be frozen yet** (finding R1): six new negative
+  vectors, and two earlier ones, are masked by N5 and do not discriminate their rule. The fix is small
+  (add one block target to each), and the set is not frozen, so these files may still change.
+
+### R1 (medium, blocks freezing `takedown-v1`): N5 masks eight negative vectors
+
+Files: `crates/sbtp-l2/tests/common/takedown.rs`, cases `notice_keys_empty`, `notice_keys_not_array`,
+`notice_target_unknown_verb`, `notice_target_extension_verb`, `notice_target_rel_32_bytes`,
+`notice_in_on_target` (helper `notice_target`), and the earlier `notice_target_not_cites` and
+`notice_key_31_bytes`.
+
+In each of these the defective item is the notice's **only** target. An implementation that does not
+implement the rule under test, but drops the offending item instead, is left with no target at all
+and rejects the payload for N5, with the same expected error `BadNotice`. So the vector passes on an
+implementation that is wrong:
+
+| Vector (decoded) | Wrong implementation that still passes |
+|---|---|
+| `notice_keys_empty`: feed edge only, `keys: []` | accepts an empty `keys` array (N4 `1*64` missed) |
+| `notice_keys_not_array`: feed edge only, `keys: h'…'` | ignores a mistyped `keys` as if absent |
+| `notice_key_31_bytes`: feed edge only, one 31-byte key | skips malformed keys instead of rejecting |
+| `notice_target_unknown_verb`, `_extension_verb`, `_rel_32_bytes`: feed edge, `{p: 1, rel: X}` | ignores non-core verbs per G9, i.e. does not apply the new narrowing sentence of `TAKEDOWN.md` §2 |
+| `notice_in_on_target`: feed edge, `{p: 1, rel: "in"}` | counts only `cites` edges as targets and ignores any other edge |
+| `notice_target_not_cites`: feed edge, `{p: 1, rel: "derived_from"}` | same |
+
+These are exactly the sub-rules that `ae280ef` just made explicit (the narrowing of G9, `keys` lower
+bound), so a JavaScript implementation that misses them would be shown as conformant.
+
+Fix: give each of these cases a second, valid target that survives when the defective item is
+dropped, so the twin stays valid and a "drop it" implementation answers `valid`:
+- key cases: add a `block` `cites` target (for example use `deny_two_targets` with the `keys` entry);
+- verb cases: notice over 2 parents with edges `{p:0,in}`, `{p:1,X}`, plus `{rel:"cites", block:…}`;
+  the twin replaces `X` with `cites`.
+For `notice_target_not_cites` and `notice_key_31_bytes`, regenerate them in place (the set is not
+frozen) or add discriminating siblings; either is fine.
+
+The erase verb vectors (`erase_unknown_verb`, `erase_extension_verb`, `erase_rel_32_bytes`) are not
+affected: dropping the odd edge leaves a payload an implementation would accept, so they discriminate.
+Every other new negative carries a block target (`deny_two_targets` or an explicit `cites`) and
+discriminates exactly its rule; each has a valid twin and the error the spec assigns
+(`BadNotice` / `BadEraseRequest` at step 7). The multibyte pair is well built: 21 `€` plus `r` (64
+bytes, 22 UTF-16 units) valid, 21 `€` plus `rr` (65 bytes, 23 UTF-16 units) rejected, which catches
+a `String.length` check. The new valid boundaries (32-byte category, 64 keys, a repeated key, 64-byte
+ASCII and multibyte `ref`, `meta` on the feed edge, an identical feed repeat) are published as files.
+
+### Spec sentences (`ae280ef`)
+
+- A1 and A3 (N1): `meta` allowed and ignored on the feed edge; identical repeat is one edge; two `in`
+  edges on parent 0 differing in any byte make it invalid. Matches the code (`lib.rs:144` counts
+  distinct `in` edges on parent 0) and G8.
+- A2 (narrowing G9): coherent. G9 only fixes which `rel` forms pass step 5; G5 gives a kind its own
+  shape and GRAMMAR §6 step 7 delegates the two kinds to `TAKEDOWN.md` §3, so a kind rule rejecting at
+  step 7 what step 5 accepts does not contradict the grammar. The code matches (`lib.rs:147` rejects
+  any edge other than `in` on parent 0 and `cites`; `lib.rs:455` requires `retracts`). Info: a
+  forward reference in G9 ("a kind MAY restrict verbs at step 7, see `TAKEDOWN.md`") would help a
+  reader of `GRAMMAR.md` alone.
+- E1 rewording ("`retracts`, so a `p` target (G10)"): correct, and removes the redundant clause (I3).
+- A4, A5: `keys` counted as encoded; lengths in UTF-8 bytes. Match the code (`(1..=64).contains(n)` on
+  the encoded count; `str::len`).
+- A6 (N3): reworded, still not checkable, which is fine.
+- Info (wording): N1 and the narrowing sentence say "the block is invalid"; `GRAMMAR.md` says a failing
+  payload "is not a grammar payload, and the block stays a valid layer 0 block", and G10 says "makes
+  the payload invalid". Prefer "the payload is invalid" to avoid suggesting a layer 0 rejection.
+
+### Not checked in this pass
+
+No fuzzing (no `src/` or `fuzz/` change); the remainder as in the first review.
