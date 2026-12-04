@@ -82,8 +82,9 @@ payload (duplicate keys are the classic parser differential).*
 - **Same author.** `follows`, `supersedes` and `retracts` speak of the author's own block. When the
   target's PubKey differs from the block's, the edge states nothing about the target, and a reader MUST
   NOT give it that meaning. `validate` does not check it (it needs the target).
-- A reader MAY display extension, unknown and 32-byte verbs. It MUST NOT use them for any automatic
-  state (hiding, replacing, counting, ordering).
+- A reader MAY display extension, unknown and 32-byte verbs. It MUST NOT use a verb whose definition
+  it does not know for any automatic state (hiding, replacing, counting, ordering); the party that
+  defines an extension verb's namespace MAY give it such a meaning for its own readers.
 - The grammar does not say which of two blocks superseding one target is current, whether a refutation
   is right, or what to do with blocks `derived_from` a retracted one. A reader finds those blocks with
   `/query?parent=` when the edge is causal; the conclusion is its own.
