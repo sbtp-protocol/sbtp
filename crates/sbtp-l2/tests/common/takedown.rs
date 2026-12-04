@@ -9,7 +9,7 @@
 //! Keys in `keys` are fixed byte patterns, not real public keys: `validate` treats them as opaque
 //! 32-byte values.
 
-use super::{Built, C, Case, a, be, blk, built, case, env, m, parents, pe, pick, t, u};
+use super::{Built, C, Case, a, be, blk, built, case, env, m, parents, pe, pick, pm, t, u};
 
 pub const ERASE: &str = "sbtp.erase_request";
 pub const NOTICE: &str = "sbtp.notice";
@@ -49,6 +49,25 @@ fn deny_two_targets(body: C) -> Built {
 
 fn keys(n: u8) -> C {
     a((0..n).map(|i| C::B(key(i))).collect())
+}
+
+/// A text of exactly `n` UTF-8 bytes: `€` (3 bytes, 1 UTF-16 unit) repeated, then ASCII `r`s.
+fn euros(n: usize) -> String {
+    let mut s = "\u{20ac}".repeat(n / 3);
+    s.push_str(&"r".repeat(n % 3));
+    s
+}
+
+/// A notice over two parents whose target edge on parent 1 has the given `rel`.
+fn notice_target(rel: C) -> Built {
+    let edge = m(vec![("p", u(1)), ("rel", rel)]);
+    notice(2, vec![edge], nbody("deny", "illegal", vec![]))
+}
+
+/// An erase request over two parents whose edge on parent 1 has the given `rel`.
+fn erase_second(rel: C) -> Built {
+    let edges = vec![pe(0, "retracts"), m(vec![("p", u(1)), ("rel", rel)])];
+    built(parents(2), &env(ERASE, edges, m(vec![])))
 }
 
 pub fn cases() -> Vec<Case> {
@@ -157,6 +176,127 @@ pub fn cases() -> Vec<Case> {
         case("notice_ref_too_long", "BadNotice", |bad| {
             let r = "r".repeat(if bad { 65 } else { 64 });
             deny_two_targets(nbody("deny", "illegal", vec![("ref", t(&r))]))
+        }),
+        // ---- boundaries and readings (security review M1, TAKEDOWN A1 to A5) ----
+        case("notice_category_32_bytes", "valid", |_| {
+            deny_two_targets(nbody("deny", &"c".repeat(32), vec![]))
+        }),
+        case("notice_keys_64", "valid", |_| {
+            notice(
+                1,
+                vec![],
+                nbody("deny", "illegal", vec![("keys", keys(64))]),
+            )
+        }),
+        case("notice_keys_repeat", "valid", |_| {
+            let k = || C::B(key(1));
+            notice(
+                1,
+                vec![],
+                nbody("deny", "illegal", vec![("keys", a(vec![k(), k()]))]),
+            )
+        }),
+        case("notice_ref_64_bytes", "valid", |_| {
+            deny_two_targets(nbody("deny", "illegal", vec![("ref", t(&"r".repeat(64)))]))
+        }),
+        case("notice_ref_multibyte_64_bytes", "valid", |_| {
+            deny_two_targets(nbody("deny", "illegal", vec![("ref", t(&euros(64)))]))
+        }),
+        case("notice_feed_meta", "valid", |_| {
+            let feed = pm(0, "in", m(vec![("x", u(1))]));
+            built(
+                parents(2),
+                &env(
+                    NOTICE,
+                    vec![feed, pe(1, "cites")],
+                    nbody("deny", "illegal", vec![]),
+                ),
+            )
+        }),
+        case("notice_feed_repeat", "valid", |_| {
+            let edges = vec![pe(0, "in"), pe(0, "in"), pe(1, "cites")];
+            built(
+                parents(2),
+                &env(NOTICE, edges, nbody("deny", "illegal", vec![])),
+            )
+        }),
+        case("notice_category_33_bytes", "BadNotice", |bad| {
+            let c = "c".repeat(if bad { 33 } else { 32 });
+            deny_two_targets(nbody("deny", &c, vec![]))
+        }),
+        case("notice_category_not_text", "BadNotice", |bad| {
+            let c = pick(bad, C::B(b"illegal".to_vec()), t("illegal"));
+            deny_two_targets(m(vec![("action", t("deny")), ("category", c)]))
+        }),
+        case("notice_category_missing", "BadNotice", |bad| {
+            let mut entries = vec![("action", t("deny"))];
+            if !bad {
+                entries.push(("category", t("illegal")));
+            }
+            deny_two_targets(m(entries))
+        }),
+        case("notice_action_missing", "BadNotice", |bad| {
+            let mut entries = vec![("category", t("illegal"))];
+            if !bad {
+                entries.push(("action", t("deny")));
+            }
+            deny_two_targets(m(entries))
+        }),
+        case("notice_action_not_text", "BadNotice", |bad| {
+            let action = pick(bad, u(1), t("deny"));
+            deny_two_targets(m(vec![("action", action), ("category", t("illegal"))]))
+        }),
+        case("notice_keys_empty", "BadNotice", |bad| {
+            let n = if bad { 0 } else { 1 };
+            notice(1, vec![], nbody("deny", "illegal", vec![("keys", keys(n))]))
+        }),
+        case("notice_keys_not_array", "BadNotice", |bad| {
+            let k = pick(bad, C::B(key(0)), a(vec![C::B(key(0))]));
+            notice(1, vec![], nbody("deny", "illegal", vec![("keys", k)]))
+        }),
+        case("notice_ref_empty", "BadNotice", |bad| {
+            let r = if bad { "" } else { "r" };
+            deny_two_targets(nbody("deny", "illegal", vec![("ref", t(r))]))
+        }),
+        case("notice_ref_not_text", "BadNotice", |bad| {
+            let r = pick(bad, u(1), t("1"));
+            deny_two_targets(nbody("deny", "illegal", vec![("ref", r)]))
+        }),
+        case("notice_ref_multibyte_too_long", "BadNotice", |bad| {
+            let r = euros(if bad { 65 } else { 64 });
+            deny_two_targets(nbody("deny", "illegal", vec![("ref", t(&r))]))
+        }),
+        case("notice_feed_twice", "BadNotice", |bad| {
+            let mut edges = vec![pe(0, "in")];
+            if bad {
+                edges.push(pm(0, "in", m(vec![("x", u(1))])));
+            }
+            edges.push(pe(1, "cites"));
+            built(
+                parents(2),
+                &env(NOTICE, edges, nbody("deny", "illegal", vec![])),
+            )
+        }),
+        case("notice_target_unknown_verb", "BadNotice", |bad| {
+            notice_target(pick(bad, t("endorses"), t("cites")))
+        }),
+        case("notice_target_extension_verb", "BadNotice", |bad| {
+            notice_target(pick(bad, t("ex.flags"), t("cites")))
+        }),
+        case("notice_target_rel_32_bytes", "BadNotice", |bad| {
+            notice_target(pick(bad, C::B(vec![0x5a; 32]), t("cites")))
+        }),
+        case("notice_in_on_target", "BadNotice", |bad| {
+            notice_target(pick(bad, t("in"), t("cites")))
+        }),
+        case("erase_unknown_verb", "BadEraseRequest", |bad| {
+            erase_second(pick(bad, t("endorses"), t("retracts")))
+        }),
+        case("erase_extension_verb", "BadEraseRequest", |bad| {
+            erase_second(pick(bad, t("ex.withdraws"), t("retracts")))
+        }),
+        case("erase_rel_32_bytes", "BadEraseRequest", |bad| {
+            erase_second(pick(bad, C::B(vec![0x5a; 32]), t("retracts")))
         }),
         // ---- step order: step 6 (G7) before step 7 ----
         Case {
