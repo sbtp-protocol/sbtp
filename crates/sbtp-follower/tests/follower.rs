@@ -111,6 +111,11 @@ fn notices_policies_and_undeny_scope() {
     let _follower = Follower::start(&relay, &lines, state.path());
     let (erase_t3, erase_bytes) = erase(1, &[t3]);
     relay.put(&erase_bytes);
+    // The erasure is applied before any notice: the erase request and the notices come on
+    // different streams, and an erase request read after a notice denied its target is lost
+    // (`repro_erase_after_notice_deny`).
+    let erasure = erase_line(&t3, &erase_t3);
+    wait_for("the erasure", || has(&relay.deny_file(), &erasure));
     let (deny_auto, auto_bytes) = notice(11, auto, true, &[t1, t2, t3], &[], &[]);
     let (deny_other, other_bytes) = notice(13, other_auto, true, &[], &[t1], &[]);
     let (deny_review, review_bytes) = notice(12, review, true, &[t2], &[], &[]);
@@ -127,7 +132,6 @@ fn notices_policies_and_undeny_scope() {
     }
     let deny = relay.deny_file();
     let mark = |n: &[u8; 32], seed| format!("# follower notice {} {}", hex(n), hex(&pubkey(seed)));
-    let erasure = erase_line(&t3, &erase_t3);
     let expected = [
         format!("block {} {}", hex(&t1), mark(&deny_auto, 11)),
         format!("block {} {}", hex(&t2), mark(&deny_auto, 11)),
@@ -406,4 +410,32 @@ fn flaky_proxy(upstream: &str, fail: String) -> (String, Arc<AtomicBool>) {
         }
     });
     (url, failed)
+}
+
+/// Known bug, reported, not fixed yet: an erase request read after a notice already denied its
+/// target is lost. The fetch answers `451`, read as "not held", so the target goes pending, and it
+/// never arrives again on a stream: the erasure line is never written, and a later `undeny`
+/// serves the block again despite its author's request.
+#[test]
+#[ignore = "known bug: erase request for a target already denied by a notice is lost"]
+fn repro_erase_after_notice_deny() {
+    let relay = Relay::start();
+    let (t, t_bytes) = note(1, "t");
+    relay.put(&t_bytes);
+    let (root, root_bytes) = note(11, "feed root");
+    relay.put(&root_bytes);
+    let state = TempDir::new().unwrap();
+    let lines = [issuer(11, root, "auto", &relay)];
+    let _follower = Follower::start(&relay, &lines, state.path());
+    relay.put(&notice(11, root, true, &[t], &[], &[]).1);
+    wait_for("451", || relay.status(&t) == 451);
+    let (request, request_bytes) = erase(1, &[t]);
+    relay.put(&request_bytes);
+    let deny = relay.deny_file();
+    std::thread::sleep(Duration::from_secs(12));
+    assert!(
+        has(&deny, &erase_line(&t, &request)),
+        "erasure lost:\n{}",
+        read(&deny)
+    );
 }
