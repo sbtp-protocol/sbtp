@@ -5,7 +5,13 @@ all-features = true
 [advisories]
 unmaintained = "all"
 unsound = "all"
-ignore = []
+ignore = [
+  # curve25519-dalek 5.0.0, AVX-512 backend only. Not reachable here: no build sets
+  # curve25519_dalek_backend="avx512", +avx512ifma/+avx512vl or -C target-cpu=native
+  # (.cargo, CI, deploy checked 2026-12-04). The fix, 5.1.0, was published 2026-11-29:
+  # upgrade and remove this entry on or after 2026-12-13 (two-week rule).
+  { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend not built; upgrade to 5.1.0 after 2026-12-13" },
+]
 
 [bans]
 multiple-versions = "warn"
