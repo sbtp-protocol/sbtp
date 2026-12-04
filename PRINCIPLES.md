@@ -69,7 +69,7 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
 | `TAKEDOWN.md` (erasure requests, notices, follower) | about 100 lines |
 | Rust `sbtp-l2` | ≤ 620 lines |
 | `sbtp-core` | ≤ 880 lines |
-| Relay | 600 to 1,000 lines |
+| Relay | 600 to 1,500 lines |
 | CLI | ≤ 300 lines |
 | JavaScript client (separate repository) | 600 to 900 lines, pure TypeScript, no WASM required |
 | JavaScript `@sbtp/l2` (separate package, client repository) | ≤ 460 lines; no dependency on the client SDK, none the other way |
@@ -143,3 +143,6 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
   any further raise is an owner decision.
 - 2026-12-04: JavaScript `@sbtp/l2` budget raised from 400 to 460 lines for the takedown kinds (measured need,
   no headroom).
+- 2026-12-04: relay budget raised from 1,000 to 1,500 lines (owner) for operator logging and a
+  submission journal (block id, client address, time) kept a configurable number of days, operator-only,
+  so a relay is answerable as a host whatever proxy sits in front of it.
