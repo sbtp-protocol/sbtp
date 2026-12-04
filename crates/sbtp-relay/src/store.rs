@@ -39,6 +39,8 @@ pub enum Put {
     Full,
     /// The deny list names this block or its key (the spec §5 error name).
     Denied(&'static str),
+    /// New, but its submission journal line could not be written: nothing stored.
+    Unrecorded(std::io::Error),
 }
 
 /// One listed block of a [`Page`].
@@ -169,11 +171,13 @@ impl Store {
     }
 
     /// Stores a validated block unless it is denied, already there, or the file is over
-    /// `quota` bytes. `then` runs after the commit, still under the write lock.
+    /// `quota` bytes. `record` runs just before the commit of a new block, which it cancels by
+    /// failing; `then` runs after the commit, still under the write lock.
     pub fn put(
         &self,
         block: &ValidatedBlock<'_>,
         quota: u64,
+        record: impl FnOnce() -> std::io::Result<()>,
         then: impl FnOnce(u64),
     ) -> Result<Put, Error> {
         let _order = self.write.lock().unwrap_or_else(PoisonError::into_inner);
@@ -208,6 +212,9 @@ impl Store {
             }
             position
         };
+        if let Err(e) = record() {
+            return Ok(Put::Unrecorded(e));
+        }
         txn.commit()?;
         self.max.store(position, SeqCst);
         self.served.store(position, SeqCst);

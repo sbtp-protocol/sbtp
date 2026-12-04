@@ -180,13 +180,13 @@ pub async fn watch_deny_list(path: std::path::PathBuf, every: Duration, relay: W
         let list = match DenyList::load(&path) {
             Ok(list) => list,
             Err(e) => {
-                tracing::warn!(error = %e, "deny list rejected, previous list kept");
+                tracing::warn!(event = %"deny_list_rejected", error = %e);
                 continue;
             }
         };
         let Some(relay) = relay.upgrade() else { return };
         // `set_deny` scans the log back to the last served block: off the async workers.
         let done = tokio::task::spawn_blocking(move || relay.store.set_deny(list)).await;
-        tracing::info!(ok = matches!(done, Ok(Ok(()))), "deny list reloaded");
+        tracing::info!(event = %"deny_list_reloaded", ok = matches!(done, Ok(Ok(()))));
     }
 }

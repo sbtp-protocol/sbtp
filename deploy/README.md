@@ -13,6 +13,7 @@ proxy that terminates TLS and bounds slow or idle clients.
 | `SBTP_MIN_POW_DIFFICULTY` | `16` | Minimum proof of work on `PUT`. |
 | `SBTP_MAX_STORE_BYTES` | 8 GiB | Disk quota: over it, new blocks get `507`. |
 | `SBTP_LISTED_ADDRESSES` | empty | Comma-separated client addresses given 16 times the per-client limits (a gateway). |
+| `SBTP_SUBMISSION_LOG_DAYS` | `0` (off) | Days each file of the submission journal is kept (see "Submission journal"). |
 
 ## Behind a reverse proxy
 
@@ -72,6 +73,74 @@ starts a comment. It is reloaded within 2 seconds of a change. A file that does 
 previous list while running, and **stops the relay from starting**: starting without it would serve
 every denied block again. A missing file is an empty list.
 
+## Logs
+
+One line per event on standard error, with a stable `event=<name>` field to alert on. Logs never
+hold a client address (or a prefix of one), a public key or block bytes; block ids, which are
+public, appear where useful. Events marked *throttled* can be triggered by any client: each name
+gives at most one line per 60 seconds, and `suppressed=<n>` counts the lines dropped since the
+previous one (so `block_stored suppressed=900` means about 900 new blocks in that minute).
+
+| `event` | Level | Throttled | Meaning |
+|---|---|---|---|
+| `listening`, `relay_started`, `relay_stopping` | info | no | Start-up (`relay_id`, `min_pow`, `journal_days`) and shutdown. |
+| `client_address_unreliable` | warn | no | `SBTP_CLIENT_IP_HEADER` with a public listener, or a loopback listener without it. |
+| `deny_list_reloaded` / `deny_list_rejected` | info / warn | no | `deny.txt` changed; a rejected file keeps the previous list (`error` gives the line). |
+| `block_stored` | info | yes | A new block (`block`, `position`). |
+| `block_rejected` | debug | no | A block failed §4 (`error`); not printed at the default level. |
+| `rate_limited` | info | yes | A `429`: request rate, requests in flight, `PUT` bytes, subscriptions. |
+| `denied` | info | yes | A `451` on `GET` or `PUT` (`error` is `Denied` or `DeniedKey`). |
+| `unavailable` | warn | yes | A `503`: the global request or subscription cap, a store or journal failure. |
+| `storage_full` | warn | yes | A `507`: the disk quota is reached (see "Disk quota"). |
+| `subscriber_too_slow` | info | yes | A live `/subscribe` consumer closed with `4000`. |
+| `store_error` | error | yes | The store failed a read or a write (`error`); the client got `503` or `1011`. |
+| `journal_failed` | error | yes | The submission journal could not be written; the `PUT` got `503`. |
+| `journal_pruned` | info | no | Journal files past retention deleted (`deleted`, `failed`), at start or at a day change. |
+| `panic` | error | yes | A bug (`location`, `message`); the request fails, the relay keeps running. |
+
+Repeated `unavailable`, `storage_full`, `store_error`, `journal_failed` or any `panic` need the
+operator; `rate_limited` and `denied` are normal on a public relay.
+
+## Submission journal
+
+With `SBTP_SUBMISSION_LOG_DAYS` above 0, the relay records, for every block it stores for the first
+time, one tab-separated line:
+
+```text
+2026-12-04T10:15:30Z	5965bbc7...4f046d47	203.0.113.7
+```
+
+the UTC time (RFC 3339), the block id (hex) and the client address the relay uses for its limits
+(the last entry of `SBTP_CLIENT_IP_HEADER` when set, else the TCP peer), in full. A duplicate or
+refused block is not recorded. **Why:** a host may be asked by a court or an authority who
+submitted a given block and when; the logs above never hold that, and behind a proxy only the
+relay sees which block came with which address.
+
+- **Files:** `$SBTP_DATA_DIR/submissions/YYYY-MM-DD.log`, one per UTC day, appended, directory
+  `0700` and files `0600`. No route serves them and `/info` does not mention them.
+- **Retention:** the relay deletes a day's file once it is more than `SBTP_SUBMISSION_LOG_DAYS` days
+  old (every line is kept at least that long), at start and at each day change. It only touches
+  names shaped `YYYY-MM-DD.log`. With the setting at `0` the journal is off and existing files are
+  left alone. **The public relay run by this project uses 365.**
+- **Quota:** the journal's disk space counts in `SBTP_MAX_STORE_BYTES` with the store's, so it
+  never fills the disk by itself: at the quota, new blocks get `507` and nothing is recorded.
+- **Failure:** each line is synced to disk before its block is committed. If it cannot be written,
+  the `PUT` gets `503` and nothing is stored: an operator who keeps a record never stores a block
+  it did not record. `503` is transient, the client retries. A line whose block then failed to
+  commit can exist; a stored block without its line cannot.
+- **Personal data.** An IP address with a time is personal data. Keeping it, for how long, and
+  handing it over are the operator's legal obligations under its own jurisdiction (for example
+  data-retention rules for hosts, and data-protection law): set the retention accordingly, say so
+  in your privacy notice, restrict access to the data volume, and include `submissions/` in the
+  same protection as backups.
+- **Handing over a day:** copy the file and give only what the request covers, over a secure
+  channel, to a requester with a legal basis:
+
+  ```sh
+  docker cp sbtp-relay:/data/submissions/2026-12-04.log .          # or the volume's host path
+  grep -F '<block id hex>' 2026-12-04.log > answer.tsv              # one block's lines only
+  ```
+
 ## Backup and restore
 
 The spec requires a restored store to draw a new `relay_id`, so that clients drop positions that
@@ -123,7 +192,7 @@ Settings inside the container (the table above otherwise applies):
 |---|---|
 | `SBTP_LISTEN` | `0.0.0.0:8080` (the container's own network; `EXPOSE 8080`) |
 | `SBTP_DATA_DIR` | `/data` (a volume) |
-| `SBTP_CLIENT_IP_HEADER`, `SBTP_MIN_POW_DIFFICULTY`, `SBTP_MAX_STORE_BYTES`, `SBTP_LISTED_ADDRESSES` | as above |
+| `SBTP_CLIENT_IP_HEADER`, `SBTP_MIN_POW_DIFFICULTY`, `SBTP_MAX_STORE_BYTES`, `SBTP_LISTED_ADDRESSES`, `SBTP_SUBMISSION_LOG_DAYS` | as above |
 
 Unknown variables are ignored: the v0.2 names (`SBTP_RELAY_*`) do nothing. Behind a proxy, set
 `SBTP_CLIENT_IP_HEADER`; the relay then logs its startup warning (header on a non-loopback
@@ -157,8 +226,8 @@ The relay never evicts a block. Once the store reaches the quota, new blocks get
 everything already stored is still served. The operator then either grows the volume (and raises
 the quota) or adds the keys that fill it to the deny list.
 
-The quota is compared with the **disk space allocated to `relay.redb`** (`st_blocks`), checked
-before each new block. redb 4.6.0 grows that file sparsely (`ftruncate`, in steps of up to 4 GiB),
+The quota is compared with the **disk space allocated to `relay.redb`** (`st_blocks`), plus that
+of the submission journal when it is on, checked before each new block. redb 4.6.0 grows that file sparsely (`ftruncate`, in steps of up to 4 GiB),
 so its apparent length can be far above the data it holds; only written pages use disk. Real data
 stops at about the quota plus one block, so:
 

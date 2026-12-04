@@ -12,14 +12,16 @@ use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::http::HeaderName;
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, broadcast, watch};
 
 mod http;
+pub mod journal;
 mod limits;
+pub mod log;
 mod store;
 mod subscribe;
 
@@ -59,6 +61,10 @@ pub struct Config {
     pub max_age: Duration,
     /// How often the deny list file is checked for changes.
     pub deny_reload: Duration,
+    /// Days each submission journal file is kept; 0 turns the journal off.
+    pub submission_log_days: u64,
+    /// At most one line per event name per period, for events a client can trigger.
+    pub log_period: Duration,
 }
 
 /// spec §4 P1 margin; 5 minutes absorbs ordinary clock skew.
@@ -98,11 +104,14 @@ impl Config {
             idle_timeout: Duration::from_secs(60),
             max_age: Duration::from_secs(3600),
             deny_reload: Duration::from_secs(2),
+            submission_log_days: 0,
+            log_period: Duration::from_secs(60),
         }
     }
 
     /// Reads `SBTP_DATA_DIR`, `SBTP_MIN_POW_DIFFICULTY`, `SBTP_MAX_STORE_BYTES`,
-    /// `SBTP_CLIENT_IP_HEADER` and `SBTP_LISTED_ADDRESSES` (comma-separated IP addresses).
+    /// `SBTP_CLIENT_IP_HEADER`, `SBTP_LISTED_ADDRESSES` (comma-separated IP addresses) and
+    /// `SBTP_SUBMISSION_LOG_DAYS`.
     ///
     /// # Errors
     ///
@@ -117,6 +126,9 @@ impl Config {
         }
         if let Some(v) = var("SBTP_MAX_STORE_BYTES") {
             config.max_store_bytes = v.parse().map_err(|_| "SBTP_MAX_STORE_BYTES")?;
+        }
+        if let Some(v) = var("SBTP_SUBMISSION_LOG_DAYS") {
+            config.submission_log_days = v.parse().map_err(|_| "SBTP_SUBMISSION_LOG_DAYS")?;
         }
         if let Some(v) = var("SBTP_CLIENT_IP_HEADER") {
             config.client_ip_header = Some(v.parse().map_err(|_| "SBTP_CLIENT_IP_HEADER")?);
@@ -154,6 +166,8 @@ struct Relay {
     subscriptions: Counter,
     subscription_slots: Arc<Semaphore>,
     stop: watch::Receiver<bool>,
+    throttle: log::Throttle,
+    journal: Option<journal::Journal>,
 }
 
 impl Relay {
@@ -168,7 +182,8 @@ impl Relay {
 /// # Errors
 ///
 /// The deny list exists but cannot be read or parsed (starting without it would serve every
-/// denied block again), the store cannot be opened, or the listener fails.
+/// denied block again), the store or the submission journal cannot be opened, or the listener
+/// fails.
 pub async fn run(
     listener: TcpListener,
     config: Config,
@@ -177,13 +192,16 @@ pub async fn run(
     let deny_path = config.data_dir.join("deny.txt");
     let deny = DenyList::load(&deny_path).map_err(|e| format!("deny.txt: {e}"))?;
     let store = store::Store::open(&config.data_dir, deny)?;
+    let days = config.submission_log_days;
+    let journal = journal::Journal::open(&config.data_dir, days, SystemTime::now())
+        .map_err(|e| format!("submission journal: {e}"))?;
     // Without the header behind a proxy, every client shares one set of limits; with it on a
     // public address, any client can claim any address. Both go unnoticed otherwise.
     let header = config.client_ip_header.is_some();
     if header != listener.local_addr()?.ip().is_loopback() {
         let why = "client addresses unreliable: SBTP_CLIENT_IP_HEADER with a public listener, \
                    or a loopback listener without it (deploy/README.md)";
-        tracing::warn!(header, why);
+        tracing::warn!(event = %"client_address_unreliable", header, why);
     }
     let (stop_tx, stop) = watch::channel(false);
     let relay = Arc::new(Relay {
@@ -197,15 +215,18 @@ pub async fn run(
         subscriptions: Counter::default(),
         subscription_slots: Arc::new(Semaphore::new(config.max_subscriptions)),
         stop,
+        throttle: log::Throttle::new(config.log_period),
+        journal,
         config,
     });
     let (relay_id, min_pow) = (&relay.store.relay_id, relay.config.min_pow_difficulty);
-    tracing::info!(relay_id, min_pow, "relay started");
+    tracing::info!(event = %"relay_started", relay_id, min_pow, journal_days = days);
     let watcher = tokio::spawn(limits::watch_deny_list(
         deny_path,
         relay.config.deny_reload,
         Arc::downgrade(&relay),
     ));
+    let rotation = tokio::spawn(rotate_journal(Arc::downgrade(&relay)));
     let app = http::router(Arc::clone(&relay));
     let served = axum::serve(
         listener,
@@ -213,15 +234,28 @@ pub async fn run(
     )
     .with_graceful_shutdown(async move {
         shutdown.await;
-        tracing::info!("relay stopping");
+        tracing::info!(event = %"relay_stopping");
         // spec §6: subscribers are closed with `1001`.
         let _ = stop_tx.send(true);
     })
     .await;
     watcher.abort();
+    rotation.abort();
     // Upgraded connections are not waited for by axum: give subscribers a moment to close.
     let all = u32::try_from(relay.config.max_subscriptions).unwrap_or(u32::MAX);
     let closed = relay.subscription_slots.acquire_many(all);
     let _ = tokio::time::timeout(Duration::from_secs(1), closed).await;
     Ok(served?)
+}
+
+/// Applies the submission journal's retention at each day change, even on a day without blocks.
+async fn rotate_journal(relay: std::sync::Weak<Relay>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(60));
+    loop {
+        tick.tick().await;
+        let Some(relay) = relay.upgrade() else { return };
+        if let Some(Err(e)) = relay.journal.as_ref().map(|j| j.rotate(SystemTime::now())) {
+            log::throttled!(relay.throttle, error, "journal_failed", error = %e);
+        }
+    }
 }
