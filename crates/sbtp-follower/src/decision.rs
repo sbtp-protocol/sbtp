@@ -30,9 +30,8 @@ pub fn decode(parents: &[[u8; 32]], payload: &[u8]) -> Option<Decision> {
     let envelope = sbtp_l2::validate(parents, payload).ok()?;
     let parent = |i: u8| parents.get(usize::from(i)).copied();
     if let Some(targets) = envelope.erase_targets() {
-        return Some(Decision::Erase(
-            targets.into_iter().filter_map(parent).collect(),
-        ));
+        let targets = targets.into_iter().filter_map(parent);
+        return Some(Decision::Erase(targets.collect()));
     }
     let notice = envelope.notice()?;
     let blocks = notice.block_targets().filter_map(|t| match t {

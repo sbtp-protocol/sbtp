@@ -4,11 +4,16 @@
 
 mod common;
 
+use std::io::{Read as _, Write as _};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use common::{
-    Follower, Relay, block, erase, hex, issuer, note, notice, pubkey, put, read, status, wait_for,
+    Follower, Relay, block, erase, hex, issuer, note, notice, notice_mined, pubkey, put, read,
+    status, wait_for,
 };
 use tempfile::TempDir;
 
@@ -242,18 +247,26 @@ fn config_rejects_bad_lines() {
     let base = "deny_file /d\nstate_dir /s\nown_relay http://127.0.0.1:1\n";
     assert!(parse(base));
     let (k, r) = (hex(&pubkey(1)), hex(&block(1, &[], b"x").0));
-    let line = format!("issuer {k} {r} auto https://a.example");
+    let line = format!("issuer {k} {r} auto http://a.example");
     assert!(parse(&format!("{base}{line}\n")));
     for bad in [
         format!("{line}\n{line}\n"),
-        format!("issuer {k} {r} sometimes https://a.example\n"),
-        format!("issuer {k} {r} auto https://a.example https://b.example\n"),
+        format!("issuer {k} {r} sometimes http://a.example\n"),
+        format!("issuer {k} {r} auto http://a.example http://b.example\n"),
+        format!("issuer {k} {r} auto https://a.example\n"), // no `wss://` yet
         "own_relay ftp://x\n".into(),
-        "peer_relay\n".into(),
+        "own_relay https://x\n".into(),
     ] {
         assert!(!parse(&format!("{base}{bad}")), "{bad}");
     }
     assert!(!parse("deny_file /d\nstate_dir /s\n"));
+    // Peer relays are not supported yet: refused with a clear error, not ignored.
+    let peer = sbtp_follower::Config::parse(&format!("{base}peer_relay http://p.example\n"));
+    assert!(
+        peer.err()
+            .unwrap()
+            .contains("peer_relay: not supported yet")
+    );
 }
 
 /// Combined mode: relay and follower in one process. A follower that cannot start (its state
@@ -303,4 +316,94 @@ fn combined_mode_isolates_the_follower() {
     wait_for("451", || status(&url, &target) == 451);
     let _ = stop.send(());
     runtime.block_on(served).unwrap().unwrap();
+}
+
+/// H-1, SPEC §4: blocks are validated at the own relay's difficulty, whichever relay they come
+/// from. An issuer feed read from a relay at `d = 0` carries a notice below the own relay's `d`:
+/// it is ignored, and the valid notice after it on the same feed is applied.
+#[test]
+fn blocks_below_the_own_difficulty_are_ignored() {
+    let own = Relay::start();
+    let source = Relay::start_with("127.0.0.1:0", 0);
+    let (root, root_bytes) = note(5, "feed root");
+    source.put(&root_bytes);
+    let (weak_target, strong_target) = (note(1, "weak").0, note(1, "strong").0);
+    let (_, weak) = notice_mined(5, root, true, &[weak_target], &[], &[], false);
+    let (_, strong) = notice(5, root, true, &[strong_target], &[], &[]);
+    assert!(sbtp_core::validate_submitted(&weak, 8).is_err());
+    source.put(&weak);
+    source.put(&strong);
+    let state = TempDir::new().unwrap();
+    let issuers = [issuer(5, root, "auto", &source)];
+    let _follower = Follower::start(&own, &issuers, state.path());
+    let deny = own.deny_file();
+    wait_for("the valid notice", || has(&deny, &hex(&strong_target)));
+    assert!(!has(&deny, &hex(&weak_target)));
+}
+
+/// M-1, F4: a transient failure (`503`) while fetching a target is retried, so the erasure is
+/// applied; it does not wait for a target whose position has already gone by.
+#[test]
+fn transient_target_fetch_failure_is_retried() {
+    let relay = Relay::start();
+    let (target, target_bytes) = note(1, "target");
+    relay.put(&target_bytes);
+    let (request, request_bytes) = erase(1, &[target]);
+    relay.put(&request_bytes);
+    let fail = format!("GET /sbtp/v1/block/{}", hex(&target));
+    let (proxy, failed) = flaky_proxy(&relay.url, fail);
+    let state = TempDir::new().unwrap();
+    let deny = relay.deny_file();
+    let _follower = Follower::start_with(&proxy, &deny, &[], state.path());
+    wait_for("the erase line", || {
+        has(&deny, &erase_line(&target, &request))
+    });
+    assert!(
+        failed.load(Ordering::SeqCst),
+        "the proxy never failed a fetch"
+    );
+}
+
+/// A loopback proxy to `upstream` that answers `503` to the first request whose head contains
+/// `fail` and forwards everything else, WebSocket upgrades included: (URL, failed yet).
+fn flaky_proxy(upstream: &str, fail: String) -> (String, Arc<AtomicBool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = upstream.trim_start_matches("http://").to_owned();
+    let failed = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&failed);
+    std::thread::spawn(move || {
+        for mut client in listener.incoming().flatten() {
+            let (upstream, fail, flag) = (upstream.clone(), fail.clone(), Arc::clone(&flag));
+            std::thread::spawn(move || {
+                let (mut head, mut byte) = (Vec::new(), [0_u8]);
+                while !head.ends_with(b"\r\n\r\n") {
+                    if client.read(&mut byte).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                if String::from_utf8_lossy(&head).contains(&fail)
+                    && !flag.swap(true, Ordering::SeqCst)
+                {
+                    let reply = "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                    let _ = client.write_all(reply.as_bytes());
+                    return;
+                }
+                let Ok(mut server) = TcpStream::connect(&upstream) else {
+                    return;
+                };
+                let _ = server.write_all(&head);
+                let (mut back, mut from) =
+                    (client.try_clone().unwrap(), server.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut back);
+                    let _ = back.shutdown(Shutdown::Both);
+                });
+                let _ = std::io::copy(&mut client, &mut server);
+                let _ = server.shutdown(Shutdown::Both);
+            });
+        }
+    });
+    (url, failed)
 }

@@ -18,7 +18,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
 use decision::{Decision, Notice, decode};
@@ -39,8 +39,8 @@ type Id = [u8; 32];
 pub struct Issuer(pub Id, pub Id, pub bool, pub String);
 
 /// The configuration file, one setting per line, `#` starts a comment:
-/// `deny_file <path>`, `state_dir <path>`, `own_relay <url>`, any number of `peer_relay <url>`,
-/// and `issuer <key hex> <feed root hex> auto|review <source relay url>`.
+/// `deny_file <path>`, `state_dir <path>`, `own_relay <url>` and any number of
+/// `issuer <key hex> <feed root hex> auto|review <source relay url>`. URLs are `http://` only.
 #[derive(Default)]
 pub struct Config {
     /// The relay's `deny.txt`.
@@ -49,8 +49,6 @@ pub struct Config {
     pub state_dir: PathBuf,
     /// The relay whose deny file this is, read unfiltered for erase requests (F2).
     pub own_relay: String,
-    /// Other relays read unfiltered for erase requests, and asked for erase targets (F2, F4).
-    pub peers: Vec<String>,
     /// Trusted issuers (F1).
     pub issuers: Vec<Issuer>,
 }
@@ -73,9 +71,10 @@ impl Config {
     /// The first line that does not parse (a repeated issuer key included), or a missing setting.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut c = Self::default();
+        // No `wss://` support yet: an `https://` relay could never be streamed.
         let url = |u: &str| {
-            let ok = u.starts_with("http://") || u.starts_with("https://");
-            ok.then(|| u.trim_end_matches('/').to_owned())
+            u.starts_with("http://")
+                .then(|| u.trim_end_matches('/').to_owned())
         };
         let id = |h: &str| h.parse::<BlockId>().ok().map(|b| b.0);
         for (line, n) in text.lines().zip(1_usize..) {
@@ -85,7 +84,7 @@ impl Config {
                 ["deny_file", p] => set(&mut c.deny_file, p.into()),
                 ["state_dir", p] => set(&mut c.state_dir, p.into()),
                 ["own_relay", u] => url(u).map(|u| c.own_relay = u).is_some(),
-                ["peer_relay", u] => url(u).map(|u| c.peers.push(u)).is_some(),
+                ["peer_relay", ..] => return Err("peer_relay: not supported yet".into()),
                 ["issuer", key, root, policy @ ("auto" | "review"), source] => {
                     let auto = *policy == "auto";
                     let issuer = id(key).zip(id(root)).zip(url(source));
@@ -109,7 +108,7 @@ impl Config {
     }
 }
 
-/// Runs the follower until `stop` is set.
+/// Runs the follower until `stop` is set and every stream has seen it.
 ///
 /// # Errors
 ///
@@ -119,31 +118,26 @@ pub fn run(config: Config, stop: &Arc<AtomicBool>) -> Result<(), String> {
     let (tx, rx) = sync_channel(64);
     let feeds = config.issuers.iter().enumerate();
     let feeds = feeds.map(|(i, is)| Stream(is.3.clone(), Some(is.1), Some(i)));
-    let all = std::iter::once(&config.own_relay).chain(&config.peers);
-    for s in feeds.chain(all.map(|r| Stream(r.clone(), None, None))) {
+    let own = Stream(config.own_relay.clone(), None, None);
+    for s in feeds.chain(std::iter::once(own)) {
         let (tx, stop) = (tx.clone(), Arc::clone(stop));
         std::thread::spawn(move || stream::follow(&s, &tx, &stop));
     }
     drop(tx);
-    let f = &mut Follower(config, BTreeSet::new());
-    while !stop.load(Ordering::Relaxed) {
-        let (issuer, block) = match rx.recv_timeout(Duration::from_secs(1)) {
-            Ok(event) => event,
-            Err(RecvTimeoutError::Disconnected) if !stop.load(Ordering::Relaxed) => {
-                return Err("every stream stopped".into());
-            }
-            Err(_) => continue,
-        };
+    let f = &mut Follower(config, BTreeSet::new(), None);
+    let stopped = || stop.load(Ordering::Relaxed);
+    // Ends when every stream has ended: after `stop`, or never (they reconnect forever).
+    for (issuer, block) in rx {
         // Nothing is skipped: a decision that cannot be written is retried, in order.
-        while let Err(error) = f.handle(issuer, &block) {
+        while !stopped()
+            && let Err(error) = f.handle(issuer, &block)
+        {
             tracing::error!(%error, "decision not applied, retrying in 5 s");
             std::thread::sleep(Duration::from_secs(5));
-            if stop.load(Ordering::Relaxed) {
-                return Ok(());
-            }
         }
     }
-    Ok(())
+    let ended = stopped().then_some(());
+    ended.ok_or_else(|| "every stream stopped".into())
 }
 
 /// Combined mode: the relay (`sbtp_relay::run` on `listener` until `shutdown`) and the follower
@@ -176,16 +170,23 @@ pub async fn with_relay(
     served.map_err(|e| e.to_string())
 }
 
-/// Configuration, and the erase targets not held yet (F4): (target, key, request).
-struct Follower(Config, BTreeSet<(Id, Id, Id)>);
+/// Configuration, the erase targets not held yet (F4): (target, key, request), and the own
+/// relay's `min_pow_difficulty`, read from its `/info` on first use.
+struct Follower(Config, BTreeSet<(Id, Id, Id)>, Option<u32>);
 
 impl Follower {
     /// Applies one valid block, read from `issuer`'s feed or from an unfiltered stream.
     fn handle(&mut self, issuer: Option<usize>, bytes: &[u8]) -> Result<(), String> {
-        let Ok(block) = sbtp_core::parse(bytes) else {
+        // SPEC §4 "its own d": the own relay's `min_pow_difficulty`, read once per run.
+        let read = |v: &serde_json::Value| u32::try_from(v.as_u64()?).ok();
+        let own = || stream::info(&self.0.own_relay, "min_pow_difficulty", read);
+        let d = self.2.map_or_else(own, Ok)?;
+        self.2 = Some(d);
+        // F3, SPEC §4: every block at the own relay's d, whichever relay it came from.
+        let Ok(valid) = sbtp_core::validate_submitted(bytes, d) else {
             return Ok(());
         };
-        let (id, key) = (block.block_id().0, *block.pubkey());
+        let (block, id, key) = (valid.block(), valid.block_id().0, *valid.block().pubkey());
         // F4: a pending target arrived; denied only under its request's key.
         let from = (id, [0; 32], [0; 32]);
         let arrived: Vec<_> = self.1.range(from..).take_while(|p| p.0 == id).collect();
@@ -200,25 +201,27 @@ impl Follower {
         // F3: only the issuer's own notices, on its own feed root.
         let trusted = feed.filter(|is| is.0 == key && parents.first() == Some(&is.1));
         match (decode(&parents, block.payload()), feed.is_some(), trusted) {
-            (Some(Decision::Erase(targets)), false, _) => self.erase(id, key, &targets),
+            (Some(Decision::Erase(targets)), false, _) => self.erase(id, key, &targets, d),
             (Some(Decision::Notice(n)), _, Some(is)) => self.notice(id, key, is.2, &n),
             _ => Ok(()),
         }
     }
 
     /// F4: a target held with the request's key is denied, for good; one held with another key
-    /// is ignored; one held nowhere waits until it arrives.
-    fn erase(&mut self, request: Id, key: Id, targets: &[Id]) -> Result<(), String> {
+    /// is ignored; one the own relay does not hold waits until it arrives.
+    fn erase(&mut self, request: Id, key: Id, targets: &[Id], d: u32) -> Result<(), String> {
         let mut deny = Vec::new();
         for t in targets {
-            let mut relays = std::iter::once(&self.0.own_relay).chain(&self.0.peers);
-            let held = relays.find_map(|r| stream::block(r, t));
+            let held = stream::block(&self.0.own_relay, t, d)?; // a transient failure: retried
             match held.as_deref().map(sbtp_core::parse) {
                 Some(Ok(b)) if *b.pubkey() == key => deny.push(erase_line(t, &request)),
                 Some(_) => {} // another author's block: never denied because of this request
                 None if self.1.len() < MAX_PENDING => _ = self.1.insert((*t, key, request)),
                 None => tracing::warn!(request = %hex(&request), "too many pending targets"),
             }
+        }
+        if deny.is_empty() {
+            return Ok(()); // nothing to add: the file is not even read
         }
         self.edit(&deny, |_| false)
     }
@@ -288,10 +291,8 @@ impl Follower {
         let ids = fresh
             .iter()
             .filter_map(|l| l.strip_prefix("block ")?.get(..64));
-        let relay = &self.0.own_relay;
-        let urls: Vec<_> = ids
-            .map(|id| format!("{relay}/sbtp/v1/block/{id}"))
-            .collect();
+        let url = |id| format!("{}/sbtp/v1/block/{id}", self.0.own_relay);
+        let urls: Vec<_> = ids.map(url).collect();
         std::thread::spawn(move || {
             std::thread::sleep(CHECK_AFTER);
             for url in urls {

@@ -37,10 +37,15 @@ impl Relay {
 
     /// A relay with a new store on `addr`.
     pub fn start_at(addr: &str) -> Self {
+        Self::start_with(addr, TEST_POW)
+    }
+
+    /// A relay with a new store on `addr`, requiring `pow` (SPEC §4 `d`).
+    pub fn start_with(addr: &str, pow: u32) -> Self {
         let dir = TempDir::new().unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let mut config = sbtp_relay::Config::new(dir.path().to_path_buf());
-        config.min_pow_difficulty = TEST_POW;
+        config.min_pow_difficulty = pow;
         config.deny_reload = Duration::from_millis(50);
         let listener = runtime
             .block_on(tokio::net::TcpListener::bind(addr))
@@ -141,8 +146,13 @@ pub fn pubkey(seed: u8) -> [u8; 32] {
     key(seed).verifying_key().to_bytes()
 }
 
-/// A signed block: (id, bytes).
+/// A signed block mined at `TEST_POW`: (id, bytes).
 pub fn block(seed: u8, parents: &[[u8; 32]], payload: &[u8]) -> ([u8; 32], Vec<u8>) {
+    mined(seed, parents, payload, true)
+}
+
+/// A signed block, mined at `TEST_POW` if `strong`, otherwise one below it: (id, bytes).
+pub fn mined(seed: u8, parents: &[[u8; 32]], payload: &[u8], strong: bool) -> ([u8; 32], Vec<u8>) {
     let parents: Vec<BlockId> = parents.iter().map(|p| BlockId(*p)).collect();
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -154,8 +164,14 @@ pub fn block(seed: u8, parents: &[[u8; 32]], payload: &[u8]) -> ([u8; 32], Vec<u
         parents: &parents,
         payload,
     };
-    let id = b.mine(TEST_POW, u64::MAX).unwrap();
-    (id.0, b.sign(&key(seed)).unwrap())
+    loop {
+        let id = b.mine(if strong { TEST_POW } else { 0 }, u64::MAX).unwrap();
+        let bytes = b.sign(&key(seed)).unwrap();
+        if strong || sbtp_core::validate_submitted(&bytes, TEST_POW).is_err() {
+            return (id.0, bytes);
+        }
+        b.nonce = b.nonce.wrapping_add(1);
+    }
 }
 
 /// An `sbtp.note` with no parent: a target, or an issuer's feed root.
@@ -196,6 +212,19 @@ pub fn notice(
     others: &[[u8; 32]],
     keys: &[[u8; 32]],
 ) -> ([u8; 32], Vec<u8>) {
+    notice_mined(seed, feed_root, deny, parents, others, keys, true)
+}
+
+/// As [`notice`], mined at `TEST_POW` if `strong`, otherwise below it.
+pub fn notice_mined(
+    seed: u8,
+    feed_root: [u8; 32],
+    deny: bool,
+    parents: &[[u8; 32]],
+    others: &[[u8; 32]],
+    keys: &[[u8; 32]],
+    strong: bool,
+) -> ([u8; 32], Vec<u8>) {
     let all: Vec<[u8; 32]> = std::iter::once(feed_root)
         .chain(parents.iter().copied())
         .collect();
@@ -214,7 +243,7 @@ pub fn notice(
         ));
     }
     let payload = sbtp_l2::encode(&all, "sbtp.notice", &edges, &Value::Map(body)).unwrap();
-    block(seed, &all, &payload)
+    mined(seed, &all, &payload, strong)
 }
 
 /// An `issuer` configuration line.

@@ -13,9 +13,8 @@ use std::sync::Arc;
 use sbtp_follower::Config;
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .init(); // no ANSI support compiled in
+    let log = tracing_subscriber::fmt(); // no ANSI support compiled in
+    log.with_writer(std::io::stderr).init();
     let alone = |config| sbtp_follower::run(config, &Arc::default());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.as_slice() {

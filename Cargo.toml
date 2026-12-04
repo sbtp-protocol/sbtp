@@ -54,12 +54,12 @@ libc = "0.2.191"
 sbtp-relay = { path = "crates/sbtp-relay", version = "0.1.0" }
 
 # Notice follower (crates/sbtp-follower): `ureq`, `serde_json`, `tracing`, `tracing-subscriber` and
-# `getrandom` above, and `tokio-tungstenite` below for its blocking `tungstenite::connect` (plain
-# `ws://` only: no TLS feature).
+# `getrandom` above, and `tokio-tungstenite` for its blocking `tungstenite` client (plain `ws://`
+# only: no TLS feature); also used by the relay's tests.
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }
 
 # Tests and benches
 tempfile = "3.27.0"
-tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 proptest = "1.12.0"
 criterion = "0.8.2"

@@ -211,7 +211,6 @@ Configuration, one setting per line (`#` starts a comment):
 deny_file  /data/deny.txt        # the relay's deny list
 state_dir  /data/follower        # holds review.txt
 own_relay  http://127.0.0.1:8080
-peer_relay http://10.0.0.7:8080  # optional, any number: more erase requests and targets
 # issuer <public key hex> <feed root block_id hex> auto|review <the one relay its feed is read from>
 issuer 3b6a27bc...e3d6 9f2c41a0...e41a review http://127.0.0.1:8080
 ```
@@ -236,14 +235,23 @@ issuer 3b6a27bc...e3d6 9f2c41a0...e41a review http://127.0.0.1:8080
   commented out (for `undeny`). To accept an entry, copy its lines into `deny.txt` (copy, then
   rename) or remove them. Keep the trailing `# follower notice ...` comment: a later `undeny` from
   the same issuer then lifts them.
+- **Proof of work.** Every block, whichever relay it comes from, and every erase target is checked
+  at your relay's `min_pow_difficulty` (read from its `/info` when the follower starts); a block
+  below it is ignored. After changing that setting, restart the follower.
+- **Erase requests and targets come from your own relay only.** Peer relays are not supported
+  yet: a `peer_relay` line is refused at start. A target your relay does not hold waits until it
+  arrives there. A failed fetch (`429`, `503`, a timeout) is retried every 5 s, in order; only
+  `404` or `451` means "not held".
 - **Restart.** It keeps no position on disk: on every start it reads every stream from position 0
   and rebuilds the same file. A large relay takes a while to replay; nothing is lost meanwhile.
-- **Limits.** It opens one `/subscribe` per issuer feed plus one per relay it reads unfiltered. The
-  relay allows 4 subscriptions per client address: with more than 3 issuers read from your own
-  relay, list the follower's address in `SBTP_LISTED_ADDRESSES`.
+- **Limits.** It opens one `/subscribe` per issuer feed plus one on your relay, and replays every
+  stream on start, fetching erase targets as it goes. **List the follower's address in
+  `SBTP_LISTED_ADDRESSES`** (combined mode: `127.0.0.1`), or the relay's per-client limits (4
+  subscriptions, the request rate) slow it down. A remote source relay allows 4 subscriptions per
+  address too: read at most 4 issuer feeds from any one of them.
 - **Plain `http` relays only for now.** This build reads streams with `/subscribe` over `ws://`;
-  WebSocket TLS (`wss://`) is not compiled in, so a source or peer relay behind `https` cannot be
-  read yet. Reach such relays over a private network.
+  WebSocket TLS (`wss://`) is not compiled in, so an `https://` URL is refused in the
+  configuration. Reach such relays over a private network.
 
 **One container or two.** `sbtp-follower --with-relay <config>` runs the relay (configured by the
 `SBTP_*` variables above) and the follower in one process: one container to run, one volume, and
