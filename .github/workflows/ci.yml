@@ -70,6 +70,16 @@ jobs:
       - name: sbtp-core for wasm32
         run: cargo build -p sbtp-core --target wasm32-unknown-unknown --locked
 
+      - name: sbtp-l2 without std (no_std)
+        run: cargo build -p sbtp-l2 --no-default-features --locked
+
+      - name: sbtp-l2 for wasm32
+        run: cargo build -p sbtp-l2 --target wasm32-unknown-unknown --locked
+
+      # The layer 2 vectors are exactly what the generator writes (docs/test-vectors/README.md).
+      - name: Layer 2 vectors intact
+        run: cargo run -p sbtp-l2 --features vector-gen --example gen_vectors --locked -- --check
+
   deny:
     name: cargo deny (workspace and fuzz)
     runs-on: ubuntu-24.04
