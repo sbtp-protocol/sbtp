@@ -94,18 +94,32 @@ impl Journal {
         t.older.saturating_add(current)
     }
 
-    /// Appends `time ⇥ block id ⇥ client address` and syncs it, so that no stored block lacks
+    /// Appends `time ⇥ block id ⇥ client address ⇥ TCP peer` and syncs it, so that no stored block lacks
     /// its line after a crash (the store commits only after this returns).
     ///
     /// # Errors
     ///
     /// Rotation or the write failed.
-    pub fn record(&self, now: SystemTime, id: &BlockId, client: IpAddr) -> io::Result<()> {
+    pub fn record(
+        &self,
+        now: SystemTime,
+        id: &BlockId,
+        client: IpAddr,
+        peer: IpAddr,
+    ) -> io::Result<()> {
         let mut t = self.current(now)?;
         let s = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() % DAY;
         let (h, m, s) = (s / 3600, s % 3600 / 60, s % 60);
-        let line = format!("{}T{h:02}:{m:02}:{s:02}Z\t{id}\t{client}\n", date(t.day));
-        t.file.write_all(line.as_bytes())?;
+        let line = format!(
+            "{}T{h:02}:{m:02}:{s:02}Z\t{id}\t{client}\t{peer}\n",
+            date(t.day)
+        );
+        // A write cut short is truncated away, so that the next line never starts mid-line.
+        let len = t.file.metadata()?.len();
+        if let Err(e) = t.file.write_all(line.as_bytes()) {
+            let _ = t.file.set_len(len);
+            return Err(e);
+        }
         t.file.sync_data()
     }
 }

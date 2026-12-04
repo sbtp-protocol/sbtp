@@ -86,12 +86,14 @@ async fn one_owner_only_line_per_new_block() {
     let path = dir.path().join("submissions").join(&names[0]);
     let text = std::fs::read_to_string(&path).unwrap();
     let fields: Vec<&str> = text.strip_suffix('\n').unwrap().split('\t').collect();
-    // UTC time, RFC 3339, of the file's day; the block id; the full address, not its /64.
-    assert_eq!(fields.len(), 3, "{text}");
+    // UTC time, RFC 3339, of the file's day; the block id; the full address, not its /64; the
+    // TCP peer, here the stand-in proxy, so that a forged header shows (review R-M-1).
+    assert_eq!(fields.len(), 4, "{text}");
     let (time, day) = (fields[0], names[0].strip_suffix(".log").unwrap());
     assert!(time.len() == 20 && time.starts_with(&format!("{day}T")) && time.ends_with('Z'));
     assert_eq!(fields[1], id.to_string());
     assert_eq!(fields[2], "2001:db8::1234");
+    assert_eq!(fields[3], "127.0.0.1");
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&path), 0o600);
     assert_eq!(mode(&dir.path().join("submissions")), 0o700);
@@ -123,16 +125,22 @@ fn retention_at_start_and_at_day_change() {
 
     // A line one second before midnight, one at midnight: two files, and the oldest one goes.
     let id = BlockId([7; 32]);
-    let ip = "192.0.2.1".parse().unwrap();
-    journal.record(at(LATE), &id, ip).unwrap();
-    journal.record(at(LATE + 1), &id, ip).unwrap();
+    let (ip, peer) = ("192.0.2.1".parse().unwrap(), "192.0.2.9".parse().unwrap());
+    journal.record(at(LATE), &id, ip, peer).unwrap();
+    journal.record(at(LATE + 1), &id, ip, peer).unwrap();
     let names = files(dir.path());
     assert!(!names.contains(&kept[0]), "{names:?}");
     assert!(names.contains(&format!("{}.log", date(today + 1))));
     let late = std::fs::read_to_string(sub.join(&kept[2])).unwrap();
-    assert_eq!(late, format!("2026-12-04T23:59:59Z\t{id}\t192.0.2.1\n"));
+    assert_eq!(
+        late,
+        format!("2026-12-04T23:59:59Z\t{id}\t192.0.2.1\t192.0.2.9\n")
+    );
     let next = std::fs::read_to_string(sub.join(format!("{}.log", date(today + 1)))).unwrap();
-    assert_eq!(next, format!("2026-12-05T00:00:00Z\t{id}\t192.0.2.1\n"));
+    assert_eq!(
+        next,
+        format!("2026-12-05T00:00:00Z\t{id}\t192.0.2.1\t192.0.2.9\n")
+    );
 
     // The day change with no block at all applies the retention too.
     assert!(files(dir.path()).contains(&kept[1]));
@@ -140,7 +148,7 @@ fn retention_at_start_and_at_day_change() {
     assert!(!files(dir.path()).contains(&kept[1]));
     // A day whose file cannot be created fails the write, which refuses the `PUT` (503).
     std::fs::set_permissions(&sub, PermissionsExt::from_mode(0o500)).unwrap();
-    assert!(journal.record(at(LATE + 3 * DAY), &id, ip).is_err());
+    assert!(journal.record(at(LATE + 3 * DAY), &id, ip, peer).is_err());
     std::fs::set_permissions(&sub, PermissionsExt::from_mode(0o700)).unwrap();
 }
 

@@ -117,7 +117,7 @@ async fn guard(State(relay): State<Arc<Relay>>, req: Request, next: Next) -> Res
 
 /// spec §7: per-client rate and concurrency, then the global request cap.
 async fn limited(relay: &Relay, mut req: Request, next: Next) -> Reply {
-    let ip = client_ip(relay, &req);
+    let (ip, peer) = client_ip(relay, &req);
     let key = ClientKey::from(ip);
     let factor = relay.factor(key);
     let (f, max) = (
@@ -133,25 +133,30 @@ async fn limited(relay: &Relay, mut req: Request, next: Next) -> Reply {
         .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "Unavailable"))?;
     req.extensions_mut().insert(key);
     req.extensions_mut().insert(ip);
+    req.extensions_mut().insert(Peer(peer));
     Ok(next.run(req).await)
 }
 
-/// The client address: the last entry of the proxy's header when configured, else the peer.
-fn client_ip(relay: &Relay, req: &Request) -> IpAddr {
+/// The TCP peer, journaled next to the client address: behind the proxy it is always the proxy,
+/// so any other peer exposes a forged header (review R-M-1).
+#[derive(Clone, Copy)]
+struct Peer(IpAddr);
+
+/// The client address (the last entry of the proxy's header when configured, else the peer)
+/// and the peer.
+fn client_ip(relay: &Relay, req: &Request) -> (IpAddr, IpAddr) {
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0.ip());
+        .map_or(std::net::Ipv4Addr::UNSPECIFIED.into(), |c| c.0.ip())
+        .to_canonical();
     let header = relay.config.client_ip_header.as_ref();
     let last = header.and_then(|name| req.headers().get_all(name).iter().next_back());
     let entry = last.and_then(|v| Some(v.to_str().ok()?.rsplit(',').next()?.trim()));
     // A bare address, or `ip:port` and `[v6]:port` as some proxies write it.
     let parse = |e: &str| e.parse().or(e.parse().map(|s: SocketAddr| s.ip())).ok();
-    entry
-        .and_then(parse)
-        .or(peer)
-        .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into())
-        .to_canonical()
+    let client = entry.and_then(parse).unwrap_or(peer).to_canonical();
+    (client, peer)
 }
 
 fn now_ms() -> u64 {
@@ -177,6 +182,7 @@ async fn put_block(
     State(relay): State<Arc<Relay>>,
     Extension(key): Extension<ClientKey>,
     Extension(ip): Extension<IpAddr>,
+    Extension(Peer(peer)): Extension<Peer>,
     headers: HeaderMap,
     body: Body,
 ) -> Reply {
@@ -218,7 +224,7 @@ async fn put_block(
         // The journal shares the quota, so that it can never fill the disk on its own.
         let used = journal.map_or(0, crate::journal::Journal::bytes);
         let quota = relay.config.max_store_bytes.saturating_sub(used);
-        let record = || journal.map_or(Ok(()), |j| j.record(SystemTime::now(), &id, ip));
+        let record = || journal.map_or(Ok(()), |j| j.record(SystemTime::now(), &id, ip, peer));
         let put = relay.store.put(&block, quota, record, |position| {
             let frame = [&position.to_be_bytes()[..], &bytes].concat().into();
             // No receiver is not an error: nobody is subscribed.

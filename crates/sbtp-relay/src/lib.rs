@@ -254,8 +254,13 @@ async fn rotate_journal(relay: std::sync::Weak<Relay>) {
     loop {
         tick.tick().await;
         let Some(relay) = relay.upgrade() else { return };
-        if let Some(Err(e)) = relay.journal.as_ref().map(|j| j.rotate(SystemTime::now())) {
-            log::throttled!(relay.throttle, error, "journal_failed", error = %e);
-        }
+        // File listing and deletion, and the journal lock a PUT holds while syncing: off the
+        // async workers.
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(Err(e)) = relay.journal.as_ref().map(|j| j.rotate(SystemTime::now())) {
+                log::throttled!(relay.throttle, error, "journal_failed", error = %e);
+            }
+        })
+        .await;
     }
 }

@@ -107,15 +107,20 @@ With `SBTP_SUBMISSION_LOG_DAYS` above 0, the relay records, for every block it s
 time, one tab-separated line:
 
 ```text
-2026-12-04T10:15:30Z	5965bbc7...4f046d47	203.0.113.7
+2026-12-04T10:15:30Z	5965bbc7...4f046d47	203.0.113.7	172.18.0.2
 ```
 
-the UTC time (RFC 3339), the block id (hex) and the client address the relay uses for its limits
-(the last entry of `SBTP_CLIENT_IP_HEADER` when set, else the TCP peer), in full. A duplicate or
+the UTC time (RFC 3339), the block id (hex), the client address the relay uses for its limits
+(the last entry of `SBTP_CLIENT_IP_HEADER` when set, else the TCP peer), in full, and the TCP peer
+(without the header both columns hold the peer). A duplicate or
 refused block is not recorded. **Why:** a host may be asked by a court or an authority who
 submitted a given block and when; the logs above never hold that, and behind a proxy only the
 relay sees which block came with which address.
 
+- **Reading the peer column:** behind your proxy the peer is always the proxy's address. A line
+  whose peer is not your proxy came from a client that reached the relay directly and could write
+  any header: its client address is not trustworthy, never hand it over as the submitter's. Fix the
+  exposure (the relay port must be reachable only by the proxy).
 - **Files:** `$SBTP_DATA_DIR/submissions/YYYY-MM-DD.log`, one per UTC day, appended, directory
   `0700` and files `0600`. No route serves them and `/info` does not mention them.
 - **Retention:** the relay deletes a day's file once it is more than `SBTP_SUBMISSION_LOG_DAYS` days
