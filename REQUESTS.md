@@ -53,8 +53,8 @@ set a quota per key or per source. Checks run in this order; the first failure g
   `Timestamp + w`, plus a margin for clock steps.
 - The set MUST hold at least the rate limit times `2w` entries, so `Busy` is unreachable under the limit.
   When full, the verifier refuses (`Busy`) rather than forgetting unexpired ids, which would allow replays.
-- After a restart that lost the set, the verifier MUST refuse every request with `Timestamp ≤ start + w`,
-  or keep the set across restarts.
+- After a restart that lost the set, the verifier MUST refuse every request with `Timestamp ≤ start + w`
+  (error `Busy`: the client retries after `w`), or keep the set across restarts.
 - A request is a bearer credential for `w`: a service MUST NOT log raw requests.
 
 ## 3. Not a block
