@@ -248,3 +248,49 @@ bounded queue, or check only the last write.
 - Behaviour on filesystems other than APFS for rename and mtime (L-7) was not measured.
 - `ureq` 3.5.1 and `tungstenite` 0.29.0 internals beyond their size limits were not reviewed (both
   already locked and cleared by `cargo deny`).
+
+## Re-review 2026-12-04
+
+Scope: the fixes only, `git diff 72442da..db7e06b` (`db7e06b`). Checks: `cargo fmt --all --check` ok,
+`cargo clippy -p sbtp-follower --all-targets -- -D warnings` ok, `cargo test -p sbtp-follower` ok
+(10 tests), `Cargo.lock` unchanged.
+
+### Verdict
+
+- **Mergeable.** H-1, M-1, M-2 and M-3 are closed; M-4 is fixed as far as asked, with a residual
+  medium that is not blocking (below). No new finding at medium or above.
+- **Combined mode next to the public relay: yes**, with the follower's address (`127.0.0.1`) in
+  `SBTP_LISTED_ADDRESSES` as the README now says, and the residual M-4 accepted for now (watch the
+  size of `deny.txt`; batching goes to the roadmap).
+
+### Findings
+
+- **H-1 closed.** Streams now only `parse` and filter (`stream.rs`); every block is validated in
+  `Follower::handle` with `validate_submitted(bytes, d)`, `d` being the own relay's
+  `min_pow_difficulty` from `/info`, read once per run; a failed or incomplete `/info` returns `Err`,
+  so the decision is retried in order and never runs at `d = 0`. Erase targets are fetched with
+  `validate_requested(.., d, id)`. Peer relays are gone (`peer_relay` refused at start), so erase
+  requests and targets come only from the own relay, whose `PUT` already enforced `d`.
+  `blocks_below_the_own_difficulty_are_ignored` discriminates: the weak notice comes first on a
+  `d = 0` source feed and would have been denied by the old code.
+- **M-1 closed.** `stream::block` returns `None` only for `404`, `451` or an invalid `200`; `429`,
+  other statuses and transport errors are `Err`, which the decision loop retries every 5 s, in order.
+  `transient_target_fetch_failure_is_retried` discriminates: the first fetch of the target gets `503`
+  through a proxy, and the old code would have left the target pending for good.
+- **M-2 closed.** No peers; `Retry-After` capped at 30 s; only the own relay is fetched.
+- **M-3 closed.** `connect_with_config` with `max_message_size` and `max_frame_size` at
+  `MAX_BLOCK_LEN + 8`.
+- **M-4 partly fixed, residual medium (not blocking).** An erase request that adds nothing no longer
+  reads or writes the file, and `edit` still returns early when nothing changes. Each effective
+  erasure still rewrites the whole file and makes the relay reload it, so an author erasing its own
+  blocks in bulk (cheap at difficulty 16) grows the cost per write over hours. Recommend batching
+  (at most one write per second) and ambiguity A-2 in the roadmap.
+- **No regression** on the properties confirmed above: notice trust (feed stream, issuer key, parent 0
+  equal to the feed root), same-author check on erase targets (R1 at `d`, PubKey equal), `undeny`
+  scope, atomic write and grammar checks, no injection into `deny.txt` or `review.txt`, no payload or
+  key in logs (errors carry URLs with block ids only).
+- **Lower items (one line):** a trusted issuer's notices mined below the own `d` on a weaker source
+  relay are silently ignored (documented in the README; ambiguity A-1 stands); `d` is cached per run
+  (restart after changing it, documented); signature checks moved from the stream threads to the
+  decision loop (CPU on one thread, bandwidth-bound, info); L-1 now documented, L-3 closed (`https://`
+  refused), L-2, L-4 to L-8 unchanged, roadmap.
