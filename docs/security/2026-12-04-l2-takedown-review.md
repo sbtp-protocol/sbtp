@@ -231,3 +231,13 @@ ASCII and multibyte `ref`, `meta` on the feed edge, an identical feed repeat) ar
 ### Not checked in this pass
 
 No fuzzing (no `src/` or `fuzz/` change); the remainder as in the first review.
+
+## Final check 2026-12-04
+
+`git diff 22d4e77..7c2e4d4`: `src/`, `fuzz/`, lockfiles and `l2-v1/` unchanged; only the 8 R1 files
+changed in `takedown-v1/` (the other 39 byte-identical). Each of the 8 now carries a valid `block`
+`cites` target besides the defective item, so an implementation that drops that item instead of
+rejecting answers `valid`; each keeps a single defect, a valid twin and `BadNotice`. Tests pass and
+`gen_vectors --check` gives 84 + 47, 0 failures. The wording ("the payload is invalid", G9 pointing to
+the takedown narrowing) is consistent with `GRAMMAR.md` and the code. **R1 and M1 closed; no blocking
+or medium finding remains: `takedown-v1` may be frozen.** Lower, optional: none new.
