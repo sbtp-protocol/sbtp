@@ -32,6 +32,7 @@ fn main() -> ExitCode {
 fn with_relay(path: &Path) -> Result<(), String> {
     use tokio::signal::unix::{SignalKind, signal};
     Config::load(path)?;
+    sbtp_relay::log::install_panic_hook();
     let relay = sbtp_relay::Config::from_env().map_err(|name| format!("{name}: invalid value"))?;
     // As the relay binary: loopback by default, public exposure through a TLS reverse proxy.
     let listen = std::env::var("SBTP_LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".into());
