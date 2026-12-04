@@ -72,7 +72,7 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
 | Relay | 600 to 1,000 lines |
 | CLI | ≤ 300 lines |
 | JavaScript client (separate repository) | 600 to 900 lines, pure TypeScript, no WASM required |
-| JavaScript `@sbtp/l2` (separate package, client repository) | ≤ 400 lines; no dependency on the client SDK, none the other way |
+| JavaScript `@sbtp/l2` (separate package, client repository) | ≤ 460 lines; no dependency on the client SDK, none the other way |
 | Notice follower `sbtp-follower` (separate or combined with the relay) | ≤ 450 lines (last raise) |
 
 ## Decisions
@@ -141,3 +141,5 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
 - 2026-12-04: notice follower at 448 code lines, separate or combined with the relay in one process
   (relay crate untouched); own relay only (no peer relays yet), `http` only; budget 450, the last raise:
   any further raise is an owner decision.
+- 2026-12-04: JavaScript `@sbtp/l2` budget raised from 400 to 460 lines for the takedown kinds (measured need,
+  no headroom).
