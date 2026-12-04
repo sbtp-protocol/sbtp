@@ -73,6 +73,7 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
 | CLI | ≤ 300 lines |
 | JavaScript client (separate repository) | 600 to 900 lines, pure TypeScript, no WASM required |
 | JavaScript `@sbtp/l2` (separate package, client repository) | ≤ 400 lines; no dependency on the client SDK, none the other way |
+| Notice follower `sbtp-follower` (separate or combined with the relay) | ≤ 450 lines (last raise) |
 
 ## Decisions
 
@@ -137,3 +138,6 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
   a reader of several relays applies `retracts` and trusted notices itself, never one relay's `451`.
 - 2026-12-04: `sbtp-l2` budget raised from 500 to 620 lines for the takedown kinds in `validate`
   (measured 614), taken from `sbtp-core`'s unused headroom (1,000 to 880): the total is unchanged.
+- 2026-12-04: notice follower at 448 code lines, separate or combined with the relay in one process
+  (relay crate untouched); own relay only (no peer relays yet), `http` only; budget 450, the last raise:
+  any further raise is an owner decision.
