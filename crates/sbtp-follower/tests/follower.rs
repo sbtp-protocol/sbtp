@@ -9,7 +9,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{
     Follower, Relay, block, erase, hex, issuer, note, notice, notice_mined, pubkey, put, read,
@@ -438,4 +438,73 @@ fn erase_request_for_a_denied_target() {
     let text = read(&deny);
     assert!(!text.contains("follower notice"), "{text}");
     wait_for("451", || relay.status(&t) == 451);
+}
+
+/// F4, F-M-1: many erase requests naming one target the relay does not hold cost one fetch when
+/// an `undeny` lifts that target, not one wait per request: the next notice applies promptly.
+#[test]
+fn lifting_a_target_with_many_pending_requests_is_fast() {
+    let relay = Relay::start();
+    let (root, root_bytes) = note(11, "feed root");
+    relay.put(&root_bytes);
+    let (absent, _) = note(2, "never published here");
+    let state = TempDir::new().unwrap();
+    let lines = [issuer(11, root, "auto", &relay)];
+    let _follower = Follower::start(&relay, &lines, state.path());
+    relay.put(&notice(11, root, true, &[absent], &[], &[]).1);
+    for seed in 20..60 {
+        relay.put(&erase(seed, &[absent]).1);
+    }
+    // The unfiltered stream is in order: once this erasure is written, all 40 are pending.
+    let (held, held_bytes) = note(3, "held");
+    relay.put(&held_bytes);
+    let (marker, marker_bytes) = erase(3, &[held]);
+    relay.put(&marker_bytes);
+    let deny = relay.deny_file();
+    wait_for("the marker erasure", || {
+        has(&deny, &erase_line(&held, &marker))
+    });
+    let start = Instant::now();
+    relay.put(&notice(11, root, false, &[absent], &[], &[]).1);
+    let (next, _) = note(4, "denied after the undeny");
+    relay.put(&notice(11, root, true, &[next], &[], &[]).1);
+    wait_for("the next notice", || has(&deny, &hex(&next)));
+    assert!(
+        start.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(!has(&deny, &hex(&absent)));
+}
+
+/// F4, F-M-2: an erase request read while an operator line denies its target is applied, without
+/// a restart, once the operator removes that line: pending targets are fetched again on a timer.
+#[test]
+fn pending_target_rechecked_after_an_operator_line_goes() {
+    let relay = Relay::start();
+    let (target, target_bytes) = note(1, "denied by the operator");
+    relay.put(&target_bytes);
+    let deny = relay.deny_file();
+    let operator = format!("block {}\n", hex(&target));
+    std::fs::write(&deny, &operator).unwrap();
+    wait_for("451", || relay.status(&target) == 451);
+    let state = TempDir::new().unwrap();
+    let recheck = Duration::from_secs(1);
+    let _follower = Follower::start_tuned(&relay.url, &deny, &[], state.path(), recheck);
+    let (request, request_bytes) = erase(1, &[target]);
+    relay.put(&request_bytes);
+    let (held, held_bytes) = note(3, "held");
+    relay.put(&held_bytes);
+    let (marker, marker_bytes) = erase(3, &[held]);
+    relay.put(&marker_bytes);
+    wait_for("the marker erasure", || {
+        has(&deny, &erase_line(&held, &marker))
+    });
+    assert!(!has(&deny, &erase_line(&target, &request)));
+    // The operator lifts the line by hand (copy, then rename).
+    let text = read(&deny).replace(&operator, "");
+    let tmp = deny.with_extension("tmp");
+    std::fs::write(&tmp, text).unwrap();
+    std::fs::rename(&tmp, &deny).unwrap();
+    wait_for("the erasure", || has(&deny, &erase_line(&target, &request)));
 }

@@ -85,6 +85,17 @@ impl Follower {
 
     /// A follower of the relay at `url` writing `deny`.
     pub fn start_with(url: &str, deny: &Path, issuers: &[String], state: &Path) -> Self {
+        Self::start_tuned(url, deny, issuers, state, Duration::from_secs(60))
+    }
+
+    /// As [`Follower::start_with`], fetching pending targets again every `recheck`.
+    pub fn start_tuned(
+        url: &str,
+        deny: &Path,
+        issuers: &[String],
+        state: &Path,
+        recheck: Duration,
+    ) -> Self {
         let mut text = format!(
             "# test\ndeny_file {}\nstate_dir {}\nown_relay {url}/\n",
             deny.display(),
@@ -94,7 +105,8 @@ impl Follower {
             text.push_str(i);
             text.push('\n');
         }
-        let config = sbtp_follower::Config::parse(&text).unwrap();
+        let mut config = sbtp_follower::Config::parse(&text).unwrap();
+        config.recheck = recheck;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let thread = std::thread::spawn(move || sbtp_follower::run(config, &flag));
