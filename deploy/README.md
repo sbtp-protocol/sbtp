@@ -170,7 +170,9 @@ makes clients resync from position 0.
 
 `deploy/Dockerfile` builds a static binary into a distroless image with no shell, running as
 `65532:65532`. CI (`.github/workflows/relay-image.yml`, manual or on a `relay-v*` tag) publishes
-it as `ghcr.io/sbtp-protocol/sbtp-relay` for `linux/amd64`, tagged `sha-<commit>` and, for a tag,
+it as `ghcr.io/sbtp-protocol/sbtp-relay`, and the combined relay and follower (target
+`relay-follower`, "Notice follower" below) as `ghcr.io/sbtp-protocol/sbtp-relay-follower`, for
+`linux/amd64`, tagged `sha-<commit>` and, for a tag,
 `<version>`. The job summary prints the pushed digest. **Deploy by digest, never by tag**, and
 check the SLSA build provenance before the first use of a digest:
 
@@ -340,7 +342,8 @@ of the process, its memory limit or an upgrade takes both down together. Choose 
 the follower's network reads of other relays, its own memory limit, or to upgrade one without the
 other.
 
-Combined, configuration read-only (the relay settings of "Container" apply):
+Combined, configuration read-only (the relay settings of "Container" apply; CI publishes this
+image as `ghcr.io/sbtp-protocol/sbtp-relay-follower`, verified like the relay image):
 
 ```sh
 docker build -f deploy/Dockerfile --target relay-follower -t sbtp-relay-follower .

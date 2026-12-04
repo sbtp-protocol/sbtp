@@ -1,5 +1,7 @@
-# Relay container image: builds deploy/Dockerfile for linux/amd64, smoke-tests it, pushes it to
-# ghcr.io/sbtp-protocol/sbtp-relay, attests its build provenance and writes the pushed digest to
+# Relay container images: builds two targets of deploy/Dockerfile for linux/amd64, the plain relay
+# (`runtime`, ghcr.io/sbtp-protocol/sbtp-relay) and the relay with the notice follower in one
+# process (`relay-follower`, ghcr.io/sbtp-protocol/sbtp-relay-follower), smoke-tests each, pushes it,
+# attests its build provenance and writes the pushed digest to
 # the job summary. Deploy by that digest, never by tag (deploy/README.md, "Container").
 #
 # Runs only on a `relay-v*` tag push or a manual dispatch from `v1` or `main`; never on a pull
@@ -26,9 +28,6 @@ defaults:
   run:
     shell: bash
 
-env:
-  IMAGE: ghcr.io/sbtp-protocol/sbtp-relay
-
 jobs:
   # The same checks as CI, on this commit: no image is built from a commit that fails them.
   ci:
@@ -47,6 +46,16 @@ jobs:
       github.ref == 'refs/heads/v1' || github.ref == 'refs/heads/main' ||
       startsWith(github.ref, 'refs/tags/relay-v')
     needs: ci
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: runtime
+            name: sbtp-relay
+          - target: relay-follower
+            name: sbtp-relay-follower
+    env:
+      IMAGE: ghcr.io/sbtp-protocol/${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -94,18 +103,23 @@ jobs:
           context: .
           file: deploy/Dockerfile
           platforms: linux/amd64
+          target: ${{ matrix.target }}
           load: true
           push: false
           provenance: false
           sbom: false
-          tags: sbtp-relay:smoke
+          tags: sbtp-image:smoke
 
       # The image starts read-only, without capabilities, as uid 65532, answers
-      # `GET /sbtp/v1/info` and exits 0 on SIGTERM. The port is published on loopback only.
+      # `GET /sbtp/v1/info` and exits 0 on SIGTERM. The port is published on loopback only. The
+      # follower configuration (no issuer) is mounted for both images; the plain relay ignores it.
       - name: Smoke test
         run: |
           set -euo pipefail
-          user="$(docker image inspect --format '{{.Config.User}}' sbtp-relay:smoke)"
+          printf '%s\n' 'deny_file /data/deny.txt' 'state_dir /data/follower' \
+            'own_relay http://127.0.0.1:8080' > "$RUNNER_TEMP/follower.conf"
+          chmod 0644 "$RUNNER_TEMP/follower.conf"
+          user="$(docker image inspect --format '{{.Config.User}}' sbtp-image:smoke)"
           if [ "$user" != "65532:65532" ]; then
             echo "::error::image user is '$user', expected 65532:65532"
             exit 1
@@ -113,7 +127,9 @@ jobs:
           docker volume create sbtp-smoke-data >/dev/null
           docker run -d --name sbtp-smoke \
             --read-only --cap-drop ALL --security-opt no-new-privileges \
-            -v sbtp-smoke-data:/data -p 127.0.0.1:8080:8080 sbtp-relay:smoke
+            -e SBTP_LISTED_ADDRESSES=127.0.0.1 \
+            -v "$RUNNER_TEMP/follower.conf:/etc/sbtp/follower.conf:ro" \
+            -v sbtp-smoke-data:/data -p 127.0.0.1:8080:8080 sbtp-image:smoke
           ok=0
           for _ in $(seq 1 30); do
             if curl -fsS --max-time 2 http://127.0.0.1:8080/sbtp/v1/info -o info.json; then
@@ -140,7 +156,7 @@ jobs:
       # The published image stays under 5,000,000 bytes compressed, checked from its layers before
       # anything is pushed.
       - name: Image size budget
-        run: sh deploy/image-size.sh sbtp-relay:smoke 5000000
+        run: sh deploy/image-size.sh sbtp-image:smoke 5000000
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -156,6 +172,7 @@ jobs:
           context: .
           file: deploy/Dockerfile
           platforms: linux/amd64
+          target: ${{ matrix.target }}
           push: true
           provenance: false
           sbom: false
@@ -165,7 +182,7 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.tags.outputs.version }}
             org.opencontainers.image.licenses=MIT OR Apache-2.0
-            org.opencontainers.image.title=sbtp-relay
+            org.opencontainers.image.title=${{ matrix.name }}
 
       # SLSA build provenance, signed through Sigstore with the run's OIDC identity and pushed
       # next to the image. GitHub artifact attestations need a public repository on the Free plan;
@@ -193,7 +210,7 @@ jobs:
             exit 1
           fi
           {
-            echo "## sbtp-relay image"
+            echo "## ${IMAGE##*/} image"
             echo
             echo "Deploy by digest:"
             echo
