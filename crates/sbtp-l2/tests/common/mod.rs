@@ -32,6 +32,8 @@
 
 use std::fmt::Write as _;
 
+pub mod takedown;
+
 /// A CBOR item as the generator writes it.
 #[derive(Clone, Debug)]
 pub enum C {
@@ -257,17 +259,21 @@ pub struct Case {
     /// `"valid"` or the error name of GRAMMAR §6.
     pub expected: &'static str,
     pub build: fn(bool) -> Built,
+    /// The expected result of the repaired twin `build(false)`: `"valid"`, except for a case
+    /// that pins the order of two steps.
+    pub twin: &'static str,
 }
 
-const fn case(name: &'static str, expected: &'static str, build: fn(bool) -> Built) -> Case {
+pub const fn case(name: &'static str, expected: &'static str, build: fn(bool) -> Built) -> Case {
     Case {
         name,
         expected,
         build,
+        twin: "valid",
     }
 }
 
-fn pick(bad: bool, bad_value: C, good_value: C) -> C {
+pub fn pick(bad: bool, bad_value: C, good_value: C) -> C {
     if bad { bad_value } else { good_value }
 }
 
@@ -761,13 +767,7 @@ fn json(name: &str, b: &Built, extra: &str, expected: &str) -> String {
 
 /// Every vector file of `docs/test-vectors/l2-v1/`: (file name, content).
 pub fn files() -> Vec<(String, String)> {
-    let mut files: Vec<_> = cases()
-        .iter()
-        .map(|c| {
-            let text = json(c.name, &(c.build)(true), "", &json_str(c.expected));
-            (format!("{}.json", c.name), text)
-        })
-        .collect();
+    let mut files = case_files(&cases());
     let (b, target, slice) = span_raw_text();
     let extra = format!("  \"target_hex\": {},\n", json_str(&hex(&target)));
     let expected = format!("{{\"slice_hex\": {}}}", json_str(&hex(&slice)));
@@ -777,4 +777,15 @@ pub fn files() -> Vec<(String, String)> {
     ));
     files.sort();
     files
+}
+
+/// One vector file per case: (file name, content), unsorted.
+pub fn case_files(cases: &[Case]) -> Vec<(String, String)> {
+    cases
+        .iter()
+        .map(|c| {
+            let text = json(c.name, &(c.build)(true), "", &json_str(c.expected));
+            (format!("{}.json", c.name), text)
+        })
+        .collect()
 }

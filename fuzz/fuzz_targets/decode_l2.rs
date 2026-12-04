@@ -7,13 +7,16 @@
 //! Oracles: no panic; validation is deterministic; a valid payload starts with `a4 61 76 01`, has
 //! no zero parent, its body, edges and `meta` maps each pass the CBOR profile alone, it has at most
 //! 64 distinct edges, every causal target is below `N`, every block target is not a parent, every
-//! span ends at or below 65,535, and the causal edges name every parent.
+//! span ends at or below 65,535, and the causal edges name every parent. Takedown kinds
+//! (`TAKEDOWN.md` §3): an erase request retracts parents `0..N` with `1 ≤ N ≤ 8`; a notice has a
+//! known or `other` category, 0 to 64 keys, at least one key or block target, causal targets
+//! from 1 to `N - 1` and block targets that are not parents; the readers answer only their kind.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use sbtp_l2::cbor::check_profile;
-use sbtp_l2::{Target, slice_span, validate};
+use sbtp_l2::{BlockTarget, CATEGORIES, ERASE_KIND, NOTICE_KIND, Target, slice_span, validate};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&control, payload)) = data.split_first() else {
@@ -53,4 +56,26 @@ fuzz_target!(|data: &[u8]| {
     assert!(count <= 64);
     assert!(covered.iter().all(|c| *c));
     let _ = env.note_text();
+    let erase = env.erase_targets().map(Iterator::collect::<Vec<u8>>);
+    assert_eq!(erase.is_some(), env.kind == ERASE_KIND);
+    if let Some(targets) = erase {
+        assert!((1..=8).contains(&n));
+        assert_eq!(targets, (0..n as u8).collect::<Vec<u8>>());
+    }
+    let notice = env.notice();
+    assert_eq!(notice.is_some(), env.kind == NOTICE_KIND);
+    if let Some(notice) = notice {
+        assert!(CATEGORIES.contains(&notice.category));
+        assert!(notice.reference.is_none_or(|r| (1..=64).contains(&r.len())));
+        let keys = notice.keys().count();
+        let mut blocks = 0;
+        for t in notice.block_targets() {
+            blocks += 1;
+            match t {
+                BlockTarget::Parent(p) => assert!(p >= 1 && usize::from(p) < n),
+                BlockTarget::Block(id) => assert!(!parents.contains(&id)),
+            }
+        }
+        assert!(keys <= 64 && keys + blocks > 0);
+    }
 });
