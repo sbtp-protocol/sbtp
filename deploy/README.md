@@ -197,3 +197,58 @@ docker run --rm --user 0 -v sbtp-data:/data -v "$PWD/sbtp-data-backup:/b:ro" <im
 ```
 
 or, on the volume's host path, `chown -R 65532:65532 <path>` and `touch <path>/restored`.
+
+## Notice follower
+
+`sbtp-follower` (`crates/sbtp-follower`, rules in `TAKEDOWN.md` §4) runs next to one relay and
+writes that relay's `deny.txt` from signed decisions: erase requests (an author withdrawing its own
+blocks, applied automatically) and notices from issuers you trust. The relay itself does not
+change. The follower never deletes a block from the store.
+
+Configuration, one setting per line (`#` starts a comment):
+
+```text
+deny_file  /data/deny.txt        # the relay's deny list
+state_dir  /data/follower        # holds review.txt
+own_relay  http://sbtp-relay:8080
+peer_relay http://10.0.0.7:8080  # optional, any number: more erase requests and targets
+# issuer <public key hex> <feed root block_id hex> auto|review <the one relay its feed is read from>
+issuer 3b6a27bc...e3d6 9f2c41a0...e41a review http://sbtp-relay:8080
+```
+
+- **Issuers.** One line per key you trust (each moderator or service key is its own issuer), with
+  the block its notices hang under and exactly one relay its feed is read from. `auto` applies its
+  notices at once; `review` queues them. A notice that names keys always goes to review.
+- **What it writes.** Lines such as `block <id> # follower notice <notice id> <issuer key>` or
+  `block <id> # follower erase <request id>`. An `undeny` removes only the lines of that issuer for
+  those targets; your own lines and erasure lines are never removed. It re-reads the file before
+  each change and replaces it whole (temporary file, then rename). **Edit `deny.txt` the same way**
+  (write a copy, then `mv` it over), or a change of yours made during its write can be lost.
+- **A broken deny file** (a line the relay rejects) is never rewritten: the follower logs an error
+  and retries every 5 s until you fix it.
+- **Review queue:** `<state_dir>/review.txt`. Each entry is a `# notice <id> category <c> ref "<r>"
+  deny|undeny` header followed by the exact lines to add (for `deny`), or the lines to remove,
+  commented out (for `undeny`). To accept an entry, copy its lines into `deny.txt` (copy, then
+  rename) or remove them. Keep the trailing `# follower notice ...` comment: a later `undeny` from
+  the same issuer then lifts them.
+- **Restart.** It keeps no position on disk: on every start it reads every stream from position 0
+  and rebuilds the same file. A large relay takes a while to replay; nothing is lost meanwhile.
+- **Limits.** It opens one `/subscribe` per issuer feed plus one per relay it reads unfiltered. The
+  relay allows 4 subscriptions per client address: with more than 3 issuers read from your own
+  relay, list the follower's address in `SBTP_LISTED_ADDRESSES`.
+- **Plain `http` relays only for now.** This build reads streams with `/subscribe` over `ws://`;
+  WebSocket TLS (`wss://`) is not compiled in, so a source or peer relay behind `https` cannot be
+  read yet. Reach such relays over a private network, or wait for a build with TLS.
+
+Container, on the relay's data volume and network, configuration read-only:
+
+```sh
+docker build -f deploy/Dockerfile --target follower -t sbtp-follower .
+docker run -d --name sbtp-follower --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --memory 128m --network sbtp -v sbtp-data:/data \
+  -v "$PWD/follower.conf:/etc/sbtp/follower.conf:ro" sbtp-follower
+```
+
+It runs as `65532:65532`, like the relay, so it can replace `deny.txt` on the shared volume. Logs
+go to standard error and never hold a payload or a key. Build the image only once the `sbtp-l2`
+takedown API is in the tree (feature `l2-takedown`); before that, the binary refuses to start.

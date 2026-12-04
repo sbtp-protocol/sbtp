@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/sbtp-core", "crates/sbtp-l2", "crates/sbtp-relay", "examples/cli"]
+members = ["crates/sbtp-core", "crates/sbtp-l2", "crates/sbtp-relay", "crates/sbtp-follower", "examples/cli"]
 resolver = "3"
 
 [workspace.package]
@@ -14,6 +14,7 @@ license = "MIT OR Apache-2.0"
 # committed.
 [workspace.dependencies]
 sbtp-core = { path = "crates/sbtp-core", version = "0.1.0", default-features = false }
+sbtp-l2 = { path = "crates/sbtp-l2", version = "0.1.0" }
 
 blake3 = { version = "1.8.7", default-features = false }
 # Never enable `batch` or `legacy_compatibility` (SPEC §3: strict, cofactorless, no batch; also
@@ -51,6 +52,10 @@ zeroize = "1.9.1"
 libc = "0.2.191"
 # The CLI's end-to-end test starts the relay in-process (dev-dependency only).
 sbtp-relay = { path = "crates/sbtp-relay", version = "0.1.0" }
+
+# Notice follower (crates/sbtp-follower): `ureq`, `serde_json`, `tracing`, `tracing-subscriber` and
+# `getrandom` above, and `tokio-tungstenite` below for its blocking `tungstenite::connect` (plain
+# `ws://` only: no TLS feature).
 
 # Tests and benches
 tempfile = "3.27.0"

@@ -1,0 +1,255 @@
+//! End-to-end tests of the follower against real in-process relays (TAKEDOWN.md §4).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
+
+mod common;
+
+use std::path::Path;
+use std::time::Duration;
+
+use common::{Follower, Relay, block, erase, hex, issuer, note, notice, pubkey, read, wait_for};
+use tempfile::TempDir;
+
+fn has(path: &Path, needle: &str) -> bool {
+    read(path).contains(needle)
+}
+
+fn erase_line(target: &[u8; 32], request: &[u8; 32]) -> String {
+    format!("block {} # follower erase {}", hex(target), hex(request))
+}
+
+/// F4: an erase request denies its author's targets (`451` after), never another key's. F2: a
+/// restart reads every block again from position 0 and gives the same file.
+#[test]
+fn erase_request_end_to_end() {
+    let relay = Relay::start();
+    let state = TempDir::new().unwrap();
+    let follower = Follower::start(&relay, &[], state.path());
+    let (mine, mine_bytes) = note(1, "mine");
+    let (other, other_bytes) = note(2, "someone else's");
+    relay.put(&mine_bytes);
+    relay.put(&other_bytes);
+    let (request, request_bytes) = erase(1, &[mine, other]);
+    relay.put(&request_bytes);
+    let deny = relay.deny_file();
+    wait_for("the erase line", || {
+        has(&deny, &erase_line(&mine, &request))
+    });
+    wait_for("451", || relay.status(&mine) == 451);
+
+    // Replay: a restarted follower reads every block again; a fresh request comes last.
+    drop(follower);
+    let before = read(&deny);
+    let _follower = Follower::start(&relay, &[], state.path());
+    let (third, third_bytes) = note(3, "after the restart");
+    relay.put(&third_bytes);
+    let (again, again_bytes) = erase(3, &[third]);
+    relay.put(&again_bytes);
+    let last = erase_line(&third, &again);
+    wait_for("the replay", || has(&deny, &last));
+    assert_eq!(read(&deny), format!("{before}{last}\n"));
+    assert!(sbtp_follower::check_deny(&before).is_ok());
+    // Read twice by now: another key's target is never denied.
+    assert!(!before.contains(&hex(&other)));
+    assert_eq!(relay.status(&other), 200);
+}
+
+/// F4: a target held nowhere waits, and is denied when it arrives with the request's key, or
+/// dropped when it arrives with another key.
+#[test]
+fn pending_target_applied_when_it_arrives() {
+    let relay = Relay::start();
+    let state = TempDir::new().unwrap();
+    let _follower = Follower::start(&relay, &[], state.path());
+    let (late, late_bytes) = note(1, "published after its erasure");
+    let (foreign, foreign_bytes) = note(2, "another author");
+    let (request, request_bytes) = erase(1, &[late, foreign]);
+    relay.put(&request_bytes);
+    // The request is the relay's only block: read well before the targets arrive.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!has(&relay.deny_file(), &hex(&late)));
+
+    relay.put(&late_bytes);
+    relay.put(&foreign_bytes);
+    let line = erase_line(&late, &request);
+    wait_for("the late target denied", || has(&relay.deny_file(), &line));
+    wait_for("451", || relay.status(&late) == 451);
+    assert!(!has(&relay.deny_file(), &hex(&foreign)));
+    assert_eq!(relay.status(&foreign), 200);
+}
+
+/// F3, F5, F7: `auto` applies, `review` queues, keys always queue, an untrusted signer is
+/// ignored, and `undeny` lifts only its issuer's lines, never an operator or erasure line.
+#[test]
+fn notices_policies_and_undeny_scope() {
+    let relay = Relay::start();
+    let (t1, t1_bytes) = note(1, "t1");
+    let (t2, t2_bytes) = note(1, "t2");
+    let (t3, t3_bytes) = note(1, "t3");
+    let (t4, t4_bytes) = note(1, "t4");
+    let mut lines = Vec::new();
+    let mut root = |seed, policy| {
+        let (root, root_bytes) = note(seed, "feed root");
+        relay.put(&root_bytes);
+        lines.push(issuer(seed, root, policy, &relay));
+        root
+    };
+    let (auto, review, other_auto) = (root(11, "auto"), root(12, "review"), root(13, "auto"));
+    for b in [&t1_bytes, &t2_bytes, &t3_bytes, &t4_bytes] {
+        relay.put(b);
+    }
+    let operator = format!("block {}", hex(&t1));
+    std::fs::write(relay.deny_file(), format!("# operator\n{operator}\n")).unwrap();
+    let state = TempDir::new().unwrap();
+    let _follower = Follower::start(&relay, &lines, state.path());
+    let (erase_t3, erase_bytes) = erase(1, &[t3]);
+    relay.put(&erase_bytes);
+    let (deny_auto, auto_bytes) = notice(11, auto, true, &[t1, t2, t3], &[], &[]);
+    let (deny_other, other_bytes) = notice(13, other_auto, true, &[], &[t1], &[]);
+    let (deny_review, review_bytes) = notice(12, review, true, &[t2], &[], &[]);
+    let (deny_key, key_bytes) = notice(11, auto, true, &[], &[], &[pubkey(2)]);
+    let (_, forged) = notice(14, auto, true, &[t4], &[], &[]);
+    for bytes in [
+        &auto_bytes,
+        &other_bytes,
+        &review_bytes,
+        &key_bytes,
+        &forged,
+    ] {
+        relay.put(bytes);
+    }
+    let deny = relay.deny_file();
+    let mark = |n: &[u8; 32], seed| format!("# follower notice {} {}", hex(n), hex(&pubkey(seed)));
+    let erasure = erase_line(&t3, &erase_t3);
+    let expected = [
+        format!("block {} {}", hex(&t1), mark(&deny_auto, 11)),
+        format!("block {} {}", hex(&t2), mark(&deny_auto, 11)),
+        format!("block {} {}", hex(&t3), mark(&deny_auto, 11)),
+        format!("block {} {}", hex(&t1), mark(&deny_other, 13)),
+        erasure.clone(),
+    ];
+    wait_for("auto notices and the erasure", || {
+        expected.iter().all(|l| has(&deny, l))
+    });
+    let queue = state.path().join("review.txt");
+    wait_for("review entries", || {
+        has(&queue, &hex(&deny_review)) && has(&queue, &hex(&deny_key))
+    });
+    let queued = read(&queue);
+    let key_line = format!("key {} {}", hex(&pubkey(2)), mark(&deny_key, 11));
+    assert!(queued.lines().any(|l| l == key_line), "{queued}");
+    let review_line = format!("block {} {}", hex(&t2), mark(&deny_review, 12));
+    assert!(queued.lines().any(|l| l == review_line), "{queued}");
+    assert!(!has(&deny, &mark(&deny_review, 12)) && !has(&deny, "key "));
+
+    // F7: issuer 11 lifts t1 and t3.
+    relay.put(&notice(11, auto, false, &[t1, t3], &[], &[]).1);
+    let [lifted1, kept2, lifted3, kept_other, _] = &expected;
+    wait_for("undeny", || !has(&deny, lifted1) && !has(&deny, lifted3));
+    let text = read(&deny);
+    for kept in [&operator, kept2, kept_other, &erasure] {
+        assert!(
+            text.lines().any(|l| l == kept),
+            "{kept} missing from\n{text}"
+        );
+    }
+    assert!(sbtp_follower::check_deny(&text).is_ok());
+    assert_eq!(relay.status(&t1), 451);
+    // The forged notice came before the undeny on the same feed: read, and ignored (F3).
+    assert!(!text.contains(&hex(&t4)));
+}
+
+/// F2: when the relay's `relay_id` changes, the stream resumes from position 0.
+#[test]
+fn relay_id_change_resumes_from_zero() {
+    let first = Relay::start();
+    let addr = first.url.trim_start_matches("http://").to_owned();
+    let (deny_dir, state) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let deny = deny_dir.path().join("deny.txt");
+    let _follower = Follower::start_with(&first.url, &deny, &[], state.path());
+    for i in 0..3 {
+        first.put(&note(2, &format!("filler {i}")).1);
+    }
+    let (t0, t0_bytes) = note(1, "first store");
+    first.put(&t0_bytes);
+    first.put(&erase(1, &[t0]).1); // position 5: the cursor is 5 once this is denied
+    wait_for("the first store read", || has(&deny, &hex(&t0)));
+    drop(first);
+
+    // A new store at the same address: the request sits at position 2, below the old cursor.
+    let second = Relay::start_at(&addr);
+    let (target, target_bytes) = note(1, "second store");
+    second.put(&target_bytes);
+    let (request, request_bytes) = erase(1, &[target]);
+    second.put(&request_bytes);
+    for i in 0..4 {
+        second.put(&note(2, &format!("later {i}")).1);
+    }
+    let line = erase_line(&target, &request);
+    wait_for("the new store read from 0", || has(&deny, &line));
+}
+
+/// F6: a deny file the relay would reject is never rewritten; once fixed, the decision applies.
+#[test]
+fn malformed_deny_file_never_produced() {
+    let relay = Relay::start();
+    let (target, target_bytes) = note(1, "target");
+    relay.put(&target_bytes);
+    // Broken while the relay runs (it keeps its previous list; it would not start with it).
+    let broken = "block not-hex\n";
+    std::fs::write(relay.deny_file(), broken).unwrap();
+    let state = TempDir::new().unwrap();
+    let _follower = Follower::start(&relay, &[], state.path());
+    relay.put(&erase(1, &[target]).1);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(read(&relay.deny_file()), broken);
+    // The operator's fix, as a temporary file then a rename.
+    let tmp = relay.dir.path().join("deny.txt.new");
+    std::fs::write(&tmp, "# fixed\n").unwrap();
+    std::fs::rename(&tmp, relay.deny_file()).unwrap();
+    let deny = relay.deny_file();
+    wait_for("the retried write", || has(&deny, &hex(&target)));
+    assert!(sbtp_follower::check_deny(&read(&deny)).is_ok());
+    wait_for("451", || relay.status(&target) == 451);
+    let names = std::fs::read_dir(relay.dir.path()).unwrap().flatten();
+    let names: Vec<String> = names
+        .map(|e| e.file_name().to_string_lossy().into())
+        .collect();
+    assert!(
+        names.iter().all(|n| !n.contains("follower-tmp")),
+        "{names:?}"
+    );
+}
+
+/// The deny grammar matches the relay's (`DenyList::load`).
+#[test]
+fn deny_grammar() {
+    let id = "ab".repeat(32);
+    let ok = format!("# c\n\nblock {id}\nkey {id} # note\n  block\t{id}  \n");
+    assert!(sbtp_follower::check_deny(&ok).is_ok());
+    let upper = format!("block {}", "AB".repeat(32));
+    for bad in ["block", &format!("blocks {id}"), &upper, "x"] {
+        assert!(sbtp_follower::check_deny(bad).is_err(), "{bad}");
+    }
+}
+
+/// Configuration: exactly one source relay per issuer, every setting checked.
+#[test]
+fn config_rejects_bad_lines() {
+    let parse = |text: &str| sbtp_follower::Config::parse(text).is_ok();
+    let base = "deny_file /d\nstate_dir /s\nown_relay http://127.0.0.1:1\n";
+    assert!(parse(base));
+    let (k, r) = (hex(&pubkey(1)), hex(&block(1, &[], b"x").0));
+    let line = format!("issuer {k} {r} auto https://a.example");
+    assert!(parse(&format!("{base}{line}\n")));
+    for bad in [
+        format!("{line}\n{line}\n"),
+        format!("issuer {k} {r} sometimes https://a.example\n"),
+        format!("issuer {k} {r} auto https://a.example https://b.example\n"),
+        "own_relay ftp://x\n".into(),
+        "peer_relay\n".into(),
+    ] {
+        assert!(!parse(&format!("{base}{bad}")), "{bad}");
+    }
+    assert!(!parse("deny_file /d\nstate_dir /s\n"));
+}

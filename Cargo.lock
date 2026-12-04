@@ -1182,6 +1182,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sbtp-follower"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "sbtp-core",
+ "sbtp-l2",
+ "sbtp-relay",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+]
+
+[[package]]
 name = "sbtp-l2"
 version = "0.1.0"
 dependencies = [
