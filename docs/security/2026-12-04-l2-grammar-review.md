@@ -212,3 +212,32 @@ re-encodes and compares bytes). See I1, I2.
 - `sbtp-l2` was not built for a target without `std` (the crate is unconditionally `#![no_std]`, and
   the host and wasm32 builds pass).
 - Layer 0 code, relay and clients are out of scope for this branch.
+
+## Re-review 2026-12-04 (vectors only, `de13fa9..c330258`)
+
+- `src/`, `examples/`, `Cargo.lock`, `fuzz/` and CI are unchanged (empty diff). Among the existing
+  vectors only `p_decreasing.json` changed; 13 vectors were added (84 in total). `cargo test -p sbtp-l2
+  --test vectors` passes; `gen_vectors -- --check` gives 84 vectors, 0 failure.
+- **M1 closed.** `p_decreasing` is now `p = [0, 1, 0, 1]` with `N = 2` (twin `[0, 1, 1, 1]`): every
+  parent is named and the last `p` is `N − 1`, so the decrease is the only G7 defect. Expected
+  `EdgeOrder` is the error §6 assigns.
+- **M2 closed.** New valid vectors sit exactly on the boundaries, checked in the payload bytes:
+  `kind_64_bytes` (`78 40`, 64 bytes), `rel_64_bytes` and `rel_single_label_64_bytes` (64 bytes),
+  `span_ends_at_65535` (`[65534, 1]`), `derived_from_block`. Each is the repaired twin of the matching
+  negative vector, so the boundary is now pinned from both sides.
+- New negative vectors, each read against its rule: `lone_break` (`ff`) and `simple_f8_10` (`f8 10`)
+  give `Malformed`; `utf8_surrogate` (`ed a0 80`) and `utf8_overlong` (`c0 80`) give `InvalidUtf8`;
+  `p_non_shortest_8_bytes` (`1b 00…00`) gives `NonShortestForm`; `kind_leading_bom` (valid UTF-8, first
+  label not `[a-z]…`) gives `InvalidKind`. Each has one defect, the error §6 assigns, and a valid twin
+  (checked by `every_negative_vector_discriminates_its_rule`). New valid vectors
+  `note_text_leading_bom` and `rel_sbtp_single_label` match the spec.
+- `GRAMMAR.md`: the G4 sentence (edges counted as encoded, repeats included) resolves ambiguity 2 and
+  matches the code and G8 (a reader still treats repeats as one). The G9 sentence resolves ambiguity 3
+  and does not conflict with G3, which reserves `sbtp` as the first label of a kind only. The §6
+  sentence (order not fixed inside a step, including across the edges of step 5) resolves ambiguities
+  1 and 4 by leaving the order open; every vector, old and new, has a single defect inside its step, so
+  none depends on it. No contradiction found.
+- Still open, low, not blocking: no vector for 65 edges where some repeat (now well defined by G4,
+  expected `TooManyEdges`), no valid vector with two identical edges, no `p = 2^64 − 1` vector, no
+  cross-step precedence vector (L2), and the rest of L3. They can go in a later set.
+- **The `l2-v1` set may be frozen.** The code remains mergeable.
