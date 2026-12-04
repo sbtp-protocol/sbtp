@@ -33,7 +33,8 @@ payload (duplicate keys are the classic parser differential).*
   new verbs, `meta` keys, body keys or `sbtp.*` kinds do not.
 - G3. `kind` is a text string of at most 64 bytes, two or more labels separated by `.`; a label is
   `[a-z][a-z0-9_]*`. The first label names whoever defines the kind; `sbtp` is reserved to this page.
-- G4. `edges` is an array of 0 to 64 edges, present when empty. *Attack bounded: one block fanning out
+- G4. `edges` is an array of 0 to 64 edges, present when empty, counted as encoded (repeats
+  included). *Attack bounded: one block fanning out
   into thousands of index rows and fetches.* More targets go through intermediate blocks.
 - G5. `body` is any item; its shape belongs to the kind. A reader that does not know the kind MAY use
   the edges and MUST NOT interpret the body. An `sbtp.*` kind this page does not define is unknown.
@@ -54,7 +55,8 @@ payload (duplicate keys are the classic parser differential).*
 - G9. `rel` is one of: (1) a core verb (§4), one label; (2) another single label, a later core verb,
   ignored by readers; (3) an extension verb, two or more labels, first label not `sbtp` (anyone mints
   one, no registry); (4) a byte string of 32 bytes, reserved for verbs defined by blocks: accepted and
-  ignored. Their definition is left to a later version. A text `rel` is at most 64 bytes.
+  ignored. Their definition is left to a later version. A text `rel` is at most 64 bytes. The single
+  label `sbtp` is an ordinary form (2) label.
 - G10. A core verb whose target form is outside its row in §4 makes the payload invalid. *Bug prevented:
   a `retracts` that the target's readers can never find through the relay.*
 - G11. No header parent is 32 zero bytes. *Bug prevented: coverage would force a verb onto a parent that
@@ -105,7 +107,8 @@ as active content (markup, script), and an automated agent MUST treat it as data
 ## 6. Validation order and errors
 
 Checks run in this order; the first failure gives the error. A payload with several defects MUST be
-rejected; which error is reported is fixed only by the step order.
+rejected. Only the step order fixes which error is reported: inside one step, including across the
+edges of step 5, it is not fixed.
 
 | Step | Rule | Error |
 |---|---|---|
@@ -113,7 +116,7 @@ rejected; which error is reported is fixed only by the step order.
 | 2 | §1 | `Truncated` (empty included), `TrailingBytes`, `Malformed` (not well-formed), `NonShortestForm`, `IndefiniteLength`, `Float`, `Tag`, `SimpleValue`, `MapKeyNotText`, `MapKeysUnsorted`, `DuplicateMapKey`, `InvalidUtf8`, `TooDeep` |
 | 3 | G1, G2, G3 | `BadEnvelope`, `UnsupportedGrammarVersion`, `InvalidKind` |
 | 4 | G4 | `BadEdges` (not an array), `TooManyEdges` |
-| 5 | Each edge in order: G6, G8, G9, G10, `span` on `cites` and `refutes` | `EdgeShape`, `EdgeTargetValue`, `ParentIndexOutOfRange`, `BlockTargetIsParent`, `BadMeta`, `InvalidVerb`, `TargetFormNotAllowed`, `BadSpan` |
+| 5 | Every edge: G6, G8, G9, G10, `span` on `cites` and `refutes` | `EdgeShape`, `EdgeTargetValue`, `ParentIndexOutOfRange`, `BlockTargetIsParent`, `BadMeta`, `InvalidVerb`, `TargetFormNotAllowed`, `BadSpan` |
 | 6 | G7 | `EdgeOrder` (a `p` lower than the previous one, or after a `block` edge), `UncoveredParent` |
 | 7 | §5, for `sbtp.note` | `BadNoteBody` |
 

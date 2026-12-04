@@ -332,6 +332,30 @@ pub fn cases() -> Vec<Case> {
             built(vec![], &env("sbtp.future", vec![], a(vec![u(1), u(2)])))
         }),
         case("depth_16", "valid", |_| body_case(nest(15))),
+        case("kind_64_bytes", "valid", |_| {
+            built(
+                vec![],
+                &env(&format!("ex.{}", "a".repeat(61)), vec![], u(0)),
+            )
+        }),
+        case("rel_64_bytes", "valid", |_| {
+            edges_case(1, vec![pe(0, &format!("ex.{}", "a".repeat(61)))])
+        }),
+        case("rel_single_label_64_bytes", "valid", |_| {
+            edges_case(1, vec![pe(0, &"a".repeat(64))])
+        }),
+        case("span_ends_at_65535", "valid", |_| {
+            span_case(a(vec![u(65_534), u(1)]))
+        }),
+        case("derived_from_block", "valid", |_| {
+            edges_case(0, vec![be(blk(1), "derived_from")])
+        }),
+        case("note_text_leading_bom", "valid", |_| {
+            built(vec![], &env("sbtp.note", vec![], note("\u{feff}hello")))
+        }),
+        case("rel_sbtp_single_label", "valid", |_| {
+            edges_case(1, vec![pe(0, "sbtp")])
+        }),
         // ---- step 1, G11 ----
         case("zero_parent", "ZeroParent", |bad| {
             let p = if bad { [0; 32] } else { parent(0) };
@@ -415,6 +439,34 @@ pub fn cases() -> Vec<Case> {
                 t("a"),
             ))
         }),
+        case("lone_break", "Malformed", |bad| {
+            body_case(pick(
+                bad,
+                raw(&[0xff], "<0xff: break outside an indefinite item>"),
+                u(0),
+            ))
+        }),
+        case("simple_f8_10", "Malformed", |bad| {
+            body_case(pick(
+                bad,
+                raw(&[0xf8, 0x10], "<f8 10: two-byte simple value 16>"),
+                C::S(22),
+            ))
+        }),
+        case("utf8_surrogate", "InvalidUtf8", |bad| {
+            let s = raw(
+                &[0x63, 0xed, 0xa0, 0x80],
+                "<text string h'eda080', surrogate U+D800>",
+            );
+            body_case(pick(bad, s, t("abc")))
+        }),
+        case("utf8_overlong", "InvalidUtf8", |bad| {
+            let s = raw(
+                &[0x62, 0xc0, 0x80],
+                "<text string h'c080', overlong U+0000>",
+            );
+            body_case(pick(bad, s, t("ab")))
+        }),
         case("depth_17", "TooDeep", |bad| {
             body_case(nest(if bad { 16 } else { 15 }))
         }),
@@ -466,6 +518,12 @@ pub fn cases() -> Vec<Case> {
                 &env(if bad { "ex.Doc" } else { "ex.doc" }, vec![], u(0)),
             )
         }),
+        case("kind_leading_bom", "InvalidKind", |bad| {
+            built(
+                vec![],
+                &env(if bad { "\u{feff}ex.doc" } else { "ex.doc" }, vec![], u(0)),
+            )
+        }),
         case("kind_65_bytes", "InvalidKind", |bad| {
             let kind = format!("ex.{}", "a".repeat(if bad { 62 } else { 61 }));
             built(vec![], &env(&kind, vec![], u(0)))
@@ -511,6 +569,10 @@ pub fn cases() -> Vec<Case> {
                 entries.push(("x", u(0)));
             }
             edges_case(1, vec![m(entries)])
+        }),
+        case("p_non_shortest_8_bytes", "NonShortestForm", |bad| {
+            let p = pick(bad, raw(&[0x1b, 0, 0, 0, 0, 0, 0, 0, 0], "0_3"), u(0));
+            edges_case(1, vec![m(vec![("p", p), ("rel", t("in"))])])
         }),
         case("p_negative", "EdgeTargetValue", |bad| {
             let edge = m(vec![("p", pick(bad, C::N(0), u(0))), ("rel", t("in"))]);
@@ -599,6 +661,7 @@ pub fn cases() -> Vec<Case> {
                     pe(0, "in"),
                     pe(1, "in"),
                     pe(if bad { 0 } else { 1 }, "cites"),
+                    pe(1, "replies_to"),
                 ],
             )
         }),

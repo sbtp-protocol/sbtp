@@ -13,7 +13,7 @@ review `docs/security/2026-11-18-sbtp-core-m2.md`, then regenerated in place onc
 replaced (`valid_8_parents`, `valid_max_size`, `f2_65910_bytes`, `f5_9_parents`), the 78 others
 byte-identical. This is the last change to `v1/` before publication.
 
-Layer 2 grammar vectors: `l2-v1/`, 71 vectors for `GRAMMAR.md`, described in the section "Layer 2
+Layer 2 grammar vectors: `l2-v1/`, 84 vectors for `GRAMMAR.md`, described in the section "Layer 2
 grammar vectors" below. Vectors for application kinds belong to each application's specification.
 
 Graph access vectors (planned, ADR 0040, accepted; not generated yet, not frozen): `graph-v1/uri.json` (SBTP URI parsing) and
@@ -182,7 +182,7 @@ must be built as SBTP blocks.
 
 ## Layer 2 grammar vectors
 
-**Set `l2-v1/`, 71 vectors. Not frozen**: a security review checks that each negative vector
+**Set `l2-v1/`, 84 vectors. Not frozen**: a security review checks that each negative vector
 discriminates its rule before the set is frozen. The grammar is `GRAMMAR.md`; the error names are
 those of its §6.
 
@@ -234,14 +234,19 @@ One JSON file per case:
 - `valid`: `no_parents_no_edges`; `one_in`; `note_claim` (the `GRAMMAR.md` §5 example: two verbs on one
   parent, `span`, `block` edge); `edges_64`; `extension_verb`; `unknown_single_label_verb`;
   `rel_32_bytes`; `unknown_meta_key`; `span_on_refutes`; `span_on_in_ignored` (an undefined key on
-  `in`); `note_extra_body_key`; `unknown_sbtp_kind` (body not a map); `depth_16`.
+  `in`); `note_extra_body_key`; `unknown_sbtp_kind` (body not a map); `depth_16`. Upper boundaries and
+  accepted forms: `kind_64_bytes`, `rel_64_bytes`, `rel_single_label_64_bytes`, `span_ends_at_65535`,
+  `derived_from_block`, `note_text_leading_bom` (a U+FEFF at the start of the text is kept),
+  `rel_sbtp_single_label` (`rel` = `"sbtp"`, an unknown single label).
 - Reader: `span_raw_text`, a `span` sliced from a raw UTF-8 target, expected the slice bytes.
 - §1: `empty`, `truncated`, `trailing_byte`, `reserved_info_28`, `non_shortest_int`,
   `non_shortest_length`, `indefinite_array`, `float`, `tag`, `undefined`, `non_text_key`,
-  `unsorted_keys`, `duplicate_key`, `invalid_utf8`, `depth_17`.
+  `unsorted_keys`, `duplicate_key`, `invalid_utf8`, `depth_17`; for hand-written decoders:
+  `lone_break` and `simple_f8_10` (`Malformed`), `utf8_surrogate` and `utf8_overlong` (`InvalidUtf8`),
+  `p_non_shortest_8_bytes` (`NonShortestForm`).
 - `ZeroParent`: `zero_parent`. `BadEnvelope`: `not_a_map`, `missing_key`, `extra_key`.
   `UnsupportedGrammarVersion`: `v_2`. `InvalidKind`: `kind_one_label`, `kind_uppercase`,
-  `kind_65_bytes`. `BadEdges`: `edges_map`. `TooManyEdges`: `edges_65`.
+  `kind_leading_bom`, `kind_65_bytes`. `BadEdges`: `edges_map`. `TooManyEdges`: `edges_65`.
 - `EdgeShape`: `p_and_block`, `no_target`, `no_rel`, `extra_edge_key`. `EdgeTargetValue`: `p_negative`,
   `block_31_bytes`. `ParentIndexOutOfRange`: `p_equals_n`. `BlockTargetIsParent`: `block_is_parent`.
   `BadMeta`: `meta_empty`, `meta_not_map`. `InvalidVerb`: `rel_empty`, `rel_65_bytes`,
