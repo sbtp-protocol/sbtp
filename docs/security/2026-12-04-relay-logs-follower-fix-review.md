@@ -245,3 +245,152 @@ image also carries the submission journal (same `SBTP_SUBMISSION_LOG_DAYS`, off 
 - Legal adequacy of the retention period and of the recorded fields (operator's jurisdiction).
 - `cargo deny` was not run: neither branch adds or updates a dependency (`Cargo.lock` unchanged in
   branches 1 and 2).
+
+---
+
+## Re-review 2026-12-04
+
+Scope: the fixes for the findings above only. Relay: `git diff 306f857..045bc1a` on
+`feat/relay-logs`. Follower: `git diff e7b6ac9..ecc7979` on `fix/follower-flake`. Built and tested in
+each worktree's own `target/`: `cargo test -p sbtp-relay` (all green), `cargo test -p sbtp-follower`
+(13/13, then `--test follower` three more times, all green, about 8 s each), `cargo clippy
+--all-targets -D warnings` clean on both crates.
+
+### Verdicts
+
+| Branch | Verdict |
+|---|---|
+| `feat/relay-logs` | **Mergeable.** R-M-1, R-L-1 and R-L-3 fixed; nothing new at medium or above. |
+| `fix/follower-flake` | **Mergeable.** F-M-1 and F-M-2 fixed; F4 and F7 hold; both new tests discriminate. Two new low/info points below, for the roadmap. |
+| `relay-v*` tag and public deployment | **May follow** once both branches are merged, under the deployment conditions of the first verdict (relay port reachable only by the proxy; privacy notice states the journal and its retention). |
+
+### Relay
+
+**R-M-1: fixed.** `client_ip` now returns `(client, peer)`; `limited` stores the peer as a `Peer`
+extension and `put_block` passes it to `Journal::record`, which writes it as a fourth column. Every
+path:
+
+- No header configured: the header is ignored, `client == peer`, so a header cannot be forged.
+- Header configured, present and parseable: `client` is the header's last entry, `peer` the real TCP
+  source. A client that reaches the relay directly shows its own address in the peer column, which
+  differs from the proxy's.
+- Header configured but absent or unparseable: `client` falls back to the peer, i.e. the proxy (or
+  the direct client): the line never names a third party.
+- No `ConnectInfo`: the peer is `0.0.0.0`, never equal to a proxy address, so such a line is
+  flagged too. Production serves with `into_make_service_with_connect_info` (`lib.rs:233`), so this
+  only occurs in tests that bypass it.
+- Both values go through `to_canonical()`, so an IPv4-mapped peer compares equal to its IPv4 form.
+- `Peer` is inserted in the same middleware as the existing `IpAddr` extension, so every route that
+  could extract the old one extracts the new one: no new 500 path.
+
+The optional throttled `client_address_unreliable` alert was not added; the column is the required
+part and is sufficient.
+
+**R-L-1: fixed.** `record` reads the file length and truncates back on a failed `write_all`, under the
+journal mutex that also serialises rotation and every other `record`, so no concurrent in-process
+append can interleave between the length read and the `set_len`. A failing `set_len` is ignored and
+leaves the fragment, which is the old behaviour in a double-fault case: acceptable. `ftruncate` on an
+`O_APPEND` file is valid on Unix.
+
+**R-L-3: fixed.** The rotation runs in `spawn_blocking`, awaited before the next tick, so at most one
+rotation runs at a time; the strong `Arc<Relay>` lives only for the call. A panic inside is dropped
+with the `JoinError`, which is no worse than before.
+
+**R-L-2:** unchanged, left for the roadmap as agreed. Still low.
+
+#### R-I-4 (info, new): what "the proxy's address" is under Docker
+
+`deploy/README.md`, "Reading the peer column". The README example shows `172.18.0.2` and says the peer
+is the proxy's address. With the documented host nginx and `-p 127.0.0.1:8080:8080`, the relay
+container sees the Docker bridge **gateway** (for example `172.17.0.1`), not `127.0.0.1` and not a
+`.2` address; and any other process on the host reaching that published port shows the same
+gateway address, so it is indistinguishable from the proxy (acceptable: that is the host itself).
+Under rootless Docker with a port driver that does not preserve source addresses, a public `-p
+8080:8080` mistake would also show every client as one address and defeat the column. Fix
+(documentation): tell the operator to note the peer value of a known-good line at deployment and
+compare against it, and mention the rootless caveat. No code change.
+
+#### R-I-5 (info): a journal line for a block that was not stored
+
+If `write_all` succeeds and `sync_data` fails, the line stays while the `PUT` gets `503` and the
+store does not commit. The line still names the client that really submitted those bytes, and a
+retry adds a second line. Harmless; pre-existing.
+
+### Follower
+
+**F-M-1: fixed.** The per-entry 10 x 1 s loop is gone. In `notice`, after an `auto` `undeny` edit
+(the code returns earlier for a `deny` and for review notices, so neither sleeps), if any pending
+entry targets a block of the notice, the loop sleeps `CHECK_AFTER` (3 s) once and calls
+`recheck(Some(&n.blocks))`, which fetches each notice target once, at most 64, and resolves every
+entry of a held target from that one answer. Bounds:
+
+- Per notice: 3 s + at most 64 GETs to the own relay (each bounded by the 30 s `ureq` global
+  timeout, milliseconds in practice). Independent of the number of pending entries, which was the
+  attacker-controlled factor. A target still denied (`451`) or absent (`404`) stays pending with no
+  further wait.
+- Many notices in a row: 3 s each, but only trusted issuers' `auto` `undeny` notices that name a
+  pending target trigger it; an attacker cannot publish them. At startup the replay can pay 3 s per
+  such historical `undeny` (an attacker can make pending entries for the public targets of past
+  `undeny` notices). Bounded by the issuer's `undeny` count, not by attacker effort; see F-L-2.
+- `429`, `503` or a timeout: `recheck` returns `Err`, `handle` is retried from the start after 5 s
+  (idempotent edit, then 3 s and the fetches again). That is the existing in-order retry policy for
+  an unavailable own relay, during which nothing could be applied anyway. With the relay default
+  (burst 200, 50/s) the 64 fetches cannot rate-limit themselves into a livelock.
+
+**F-M-2: fixed.** The decision loop now uses `recv_timeout(1 s)` and, every `recheck` (60 s),
+fetches at most 64 distinct pending targets, round-robin from a cursor (`Follower.3`). This covers
+operator lines, `key` lines, review notices applied by hand and the reload race. Bounds and
+starvation:
+
+- Per tick: at most 64 GETs, no sleep. The tick runs only between events, never inside a retry
+  loop.
+- The cursor is set **before** each fetch, so a fetch error ends the pass but the next pass starts
+  after the failing target: progress of at least one target per pass is guaranteed, and the failed
+  target is retried after one full cycle. No target can be starved; it can be delayed (F-L-3).
+- Every target is visited once per `ceil(distinct pending targets / 64)` minutes.
+
+**F4 holds.** `recheck` resolves a target only with bytes from `stream::block`, which checks
+`validate_requested(&b, d, &id)` (hash equals the requested id, difficulty), then takes the author
+from those bytes; `resolve` writes erase lines only for entries whose key equals that author and drops
+the others (held by another author: never erased by them), as `handle` does on arrival (now the same
+function). **F7 holds:** the removal predicate is unchanged and `resolve` edits with `|_| false`.
+
+**Tests discriminate.** `lifting_a_target_with_many_pending_requests_is_fast`: 40 pending entries on
+one absent target; the previous code spends 40 x 10 s there, far beyond the 15 s assertion and the
+30 s `wait_for`; even one 3 s sleep per entry (120 s) fails it. The default 60 s timer cannot help
+within 15 s, so it tests the notice path. `pending_target_rechecked_after_an_operator_line_goes`: no
+issuer, so no `undeny`; the previous code never fetched again and the `wait_for` times out. Both pass
+on this branch.
+
+#### F-L-2 (low, new): a flood of pending targets delays a timer recheck by up to about a day
+
+`lib.rs` `recheck`, `MAX_PENDING`, `MAX_RECHECK`. An erase request names up to 8 targets
+(`MAX_PARENTS`), so about 12,500 `PUT`s at the relay's difficulty fill `MAX_PENDING` (100,000) with
+distinct junk targets. A pass covers 64 per minute: a full cycle is about 26 hours, so a genuine
+erasure whose target an operator line lifted can be served that long before the recheck reaches it.
+Before this branch it was served until the next restart, so this is a strict improvement; and once
+`MAX_PENDING` is full, new genuine pending entries are dropped with a warning (pre-existing). Fix
+when convenient: recheck targets newly lifted from the deny file first (diff the file's `block`
+lines between passes), or scale the per-pass cap with the backlog; consider a per-key cap on pending
+entries.
+
+#### F-L-3 (info): replay cost of historical `undeny` notices
+
+At every start, each replayed `auto` `undeny` notice that names a pending target costs 3 s on the
+decision loop; an attacker can arrange pending entries for the public targets of past `undeny`
+notices. Minutes for hundreds of past `undeny` notices, during which new notices wait. Fix if it ever
+matters: skip the sleep while replaying, or sleep only if the last deny-file write is less than
+`CHECK_AFTER` old.
+
+#### F-I-1 (info): inclusive lower bound in the cursor search
+
+`recheck`: `self.1.range((t, [255; 32], [255; 32])..)` includes the tuple `(t, ff..ff, ff..ff)` itself;
+if it existed, `after(t)` would return `t` and the pass would fetch `t` 64 times and never advance.
+Unreachable: the third field is the id of a signed erase request (a BLAKE3 output), so it cannot be
+chosen as all-`ff`. Use `(Bound::Excluded(...), Bound::Unbounded)` for robustness.
+
+### Not checked in this re-review
+
+Everything outside the two diffs; behaviour under rootless Docker or other port drivers (reasoned
+from documentation, not tested); the follower under a real `429` from its own relay (reasoned from
+the code and the relay defaults); the image workflow (not changed since the first review).
