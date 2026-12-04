@@ -37,7 +37,8 @@ payload (duplicate keys are the classic parser differential).*
   included). *Attack bounded: one block fanning out
   into thousands of index rows and fetches.* More targets go through intermediate blocks.
 - G5. `body` is any item; its shape belongs to the kind. A reader that does not know the kind MAY use
-  the edges and MUST NOT interpret the body. An `sbtp.*` kind this page does not define is unknown.
+  the edges and MUST NOT interpret the body. An `sbtp.*` kind defined neither here nor in `TAKEDOWN.md`
+  is unknown.
 
 ## 3. Edges
 
@@ -119,7 +120,7 @@ edges of step 5, it is not fixed.
 | 4 | G4 | `BadEdges` (not an array), `TooManyEdges` |
 | 5 | Every edge: G6, G8, G9, G10, `span` on `cites` and `refutes` | `EdgeShape`, `EdgeTargetValue`, `ParentIndexOutOfRange`, `BlockTargetIsParent`, `BadMeta`, `InvalidVerb`, `TargetFormNotAllowed`, `BadSpan` |
 | 6 | G7 | `EdgeOrder` (a `p` lower than the previous one, or after a `block` edge), `UncoveredParent` |
-| 7 | §5, for `sbtp.note` | `BadNoteBody` |
+| 7 | §5, for `sbtp.note`; `TAKEDOWN.md` §3, for its two kinds | `BadNoteBody`, `BadEraseRequest`, `BadNotice` |
 
 The test vectors are in `docs/test-vectors/l2-v1/`, described in `docs/test-vectors/README.md`.
 

@@ -5,9 +5,9 @@ is the BLAKE3 hash of its bytes, its author signs it with Ed25519, and it may na
 blocks form a DAG. A relay keeps blocks in the order it received them and serves that order back
 (`since`), so a client can resume a sync without loss.
 
-This file, a one-page spec and a grammar page are the only design documents. The v0.2 engineering
-work, much larger, is kept on the `legacy/v0.2` branch (tag `archive-2026-11-22`) as a reference to
-compare against and to recycle from.
+This file, a one-page spec, a grammar page and a takedown page are the only design documents. The
+v0.2 engineering work, much larger, is kept on the `legacy/v0.2` branch (tag `archive-2026-11-22`) as a
+reference to compare against and to recycle from.
 
 ## Principles
 
@@ -65,7 +65,8 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
 | Component | Budget, excluding tests |
 |---|---|
 | Spec | 1 page |
-| `GRAMMAR.md` (layer 2 grammar) | about 120 lines |
+| `GRAMMAR.md` (layer 2 grammar) | about 130 lines |
+| `TAKEDOWN.md` (erasure requests, notices, follower) | about 100 lines |
 | Rust `sbtp-l2` | ≤ 500 lines |
 | `sbtp-core` | ≤ 1,000 lines |
 | Relay | 600 to 1,000 lines |
@@ -118,3 +119,19 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
   claims.
 - 2026-12-03: a grammar payload rejects an all-zero header parent (G11) and CBOR nesting deeper than 16;
   identical edges count as one; `sbtp.note` has no language tag yet (a later body key needs no new `v`).
+- 2026-12-04: takedown is two `sbtp.*` kinds in `TAKEDOWN.md`, not a relay feature: a signed block
+  decides, a follower next to the relay applies it as a `deny.txt` line (temporary file, rename). No
+  relay API or relay change.
+- 2026-12-04: an author's deletion is one block, `sbtp.erase_request`, whose `retracts` edges name the
+  targets; a follower denies only targets it holds with the request's key, automatically, for good.
+- 2026-12-04: `sbtp.notice` targets blocks with `cites` edges and keys in the body (a key is not a
+  block); parent 0 is the issuer's feed root (`in`), any block of the issuer, with no kind of its own.
+- 2026-12-04: a notice carries a coarse category and an opaque `ref`, never personal data or a reason;
+  a follower trusts issuers one by one, `auto` or `review`, and its `undeny` lifts only its own lines
+  for that issuer, never an operator or erasure line. No automatic physical purge.
+- 2026-12-04: a follower reads each issuer's notices from one configured relay (one deny/undeny order);
+  a notice denying keys always goes to `review`; hand edits of the deny file are temporary file plus
+  rename; takedown vectors go to a new set, `takedown-v1/`; `GRAMMAR.md` budget raised to about 130
+  lines.
+- 2026-12-04: several relays: a decision goes where its targets went, mirrors carry decision blocks, and
+  a reader of several relays applies `retracts` and trusted notices itself, never one relay's `451`.
