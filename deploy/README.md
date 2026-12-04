@@ -316,6 +316,10 @@ issuer 3b6a27bc...e3d6 9f2c41a0...e41a review http://127.0.0.1:8080
   yet: a `peer_relay` line is refused at start. A target your relay does not hold waits until it
   arrives there. A failed fetch (`429`, `503`, a timeout) is retried every 5 s, in order; only
   `404` or `451` means "not held".
+- **A target that was denied when its erase request was read** (`451`) is fetched again: right
+  after an issuer's `undeny` lifts it (the block is then served for a few seconds before the
+  erasure line takes effect), and every 60 s for every other case, such as a line you removed by
+  hand. Each pass fetches at most 64 distinct targets.
 - **Restart.** It keeps no position on disk: on every start it reads every stream from position 0
   and rebuilds the same file. A large relay takes a while to replay; nothing is lost meanwhile.
 - **Limits.** It opens one `/subscribe` per issuer feed plus one on your relay, and replays every

@@ -9,7 +9,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{
     Follower, Relay, block, erase, hex, issuer, note, notice, notice_mined, pubkey, put, read,
@@ -111,6 +111,11 @@ fn notices_policies_and_undeny_scope() {
     let _follower = Follower::start(&relay, &lines, state.path());
     let (erase_t3, erase_bytes) = erase(1, &[t3]);
     relay.put(&erase_bytes);
+    // The erasure is applied before any notice: the erase request and the notices come on
+    // different streams, and an erase request read after a notice denied its target waits for
+    // the undeny (`erase_request_for_a_denied_target`), which comes only at the end here.
+    let erasure = erase_line(&t3, &erase_t3);
+    wait_for("the erasure", || has(&relay.deny_file(), &erasure));
     let (deny_auto, auto_bytes) = notice(11, auto, true, &[t1, t2, t3], &[], &[]);
     let (deny_other, other_bytes) = notice(13, other_auto, true, &[], &[t1], &[]);
     let (deny_review, review_bytes) = notice(12, review, true, &[t2], &[], &[]);
@@ -127,7 +132,6 @@ fn notices_policies_and_undeny_scope() {
     }
     let deny = relay.deny_file();
     let mark = |n: &[u8; 32], seed| format!("# follower notice {} {}", hex(n), hex(&pubkey(seed)));
-    let erasure = erase_line(&t3, &erase_t3);
     let expected = [
         format!("block {} {}", hex(&t1), mark(&deny_auto, 11)),
         format!("block {} {}", hex(&t2), mark(&deny_auto, 11)),
@@ -406,4 +410,101 @@ fn flaky_proxy(upstream: &str, fail: String) -> (String, Arc<AtomicBool>) {
         }
     });
     (url, failed)
+}
+
+/// F4 with F7: an erase request read while a notice denies its target cannot fetch it (`451`), so
+/// the target waits. When the notice's issuer lifts it, the follower fetches it again and the
+/// erasure applies: the block stays denied, by its author's request.
+#[test]
+fn erase_request_for_a_denied_target() {
+    let relay = Relay::start();
+    let (t, t_bytes) = note(1, "t");
+    relay.put(&t_bytes);
+    let (root, root_bytes) = note(11, "feed root");
+    relay.put(&root_bytes);
+    let state = TempDir::new().unwrap();
+    let lines = [issuer(11, root, "auto", &relay)];
+    let _follower = Follower::start(&relay, &lines, state.path());
+    relay.put(&notice(11, root, true, &[t], &[], &[]).1);
+    wait_for("451", || relay.status(&t) == 451);
+    let (request, request_bytes) = erase(1, &[t]);
+    relay.put(&request_bytes);
+    let deny = relay.deny_file();
+    // The request is read once its position is past; nothing to write while `t` is denied.
+    std::thread::sleep(Duration::from_secs(2));
+    relay.put(&notice(11, root, false, &[t], &[], &[]).1);
+    let line = erase_line(&t, &request);
+    wait_for("the erasure after the undeny", || has(&deny, &line));
+    let text = read(&deny);
+    assert!(!text.contains("follower notice"), "{text}");
+    wait_for("451", || relay.status(&t) == 451);
+}
+
+/// F4, F-M-1: many erase requests naming one target the relay does not hold cost one fetch when
+/// an `undeny` lifts that target, not one wait per request: the next notice applies promptly.
+#[test]
+fn lifting_a_target_with_many_pending_requests_is_fast() {
+    let relay = Relay::start();
+    let (root, root_bytes) = note(11, "feed root");
+    relay.put(&root_bytes);
+    let (absent, _) = note(2, "never published here");
+    let state = TempDir::new().unwrap();
+    let lines = [issuer(11, root, "auto", &relay)];
+    let _follower = Follower::start(&relay, &lines, state.path());
+    relay.put(&notice(11, root, true, &[absent], &[], &[]).1);
+    for seed in 20..60 {
+        relay.put(&erase(seed, &[absent]).1);
+    }
+    // The unfiltered stream is in order: once this erasure is written, all 40 are pending.
+    let (held, held_bytes) = note(3, "held");
+    relay.put(&held_bytes);
+    let (marker, marker_bytes) = erase(3, &[held]);
+    relay.put(&marker_bytes);
+    let deny = relay.deny_file();
+    wait_for("the marker erasure", || {
+        has(&deny, &erase_line(&held, &marker))
+    });
+    let start = Instant::now();
+    relay.put(&notice(11, root, false, &[absent], &[], &[]).1);
+    let (next, _) = note(4, "denied after the undeny");
+    relay.put(&notice(11, root, true, &[next], &[], &[]).1);
+    wait_for("the next notice", || has(&deny, &hex(&next)));
+    assert!(
+        start.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(!has(&deny, &hex(&absent)));
+}
+
+/// F4, F-M-2: an erase request read while an operator line denies its target is applied, without
+/// a restart, once the operator removes that line: pending targets are fetched again on a timer.
+#[test]
+fn pending_target_rechecked_after_an_operator_line_goes() {
+    let relay = Relay::start();
+    let (target, target_bytes) = note(1, "denied by the operator");
+    relay.put(&target_bytes);
+    let deny = relay.deny_file();
+    let operator = format!("block {}\n", hex(&target));
+    std::fs::write(&deny, &operator).unwrap();
+    wait_for("451", || relay.status(&target) == 451);
+    let state = TempDir::new().unwrap();
+    let recheck = Duration::from_secs(1);
+    let _follower = Follower::start_tuned(&relay.url, &deny, &[], state.path(), recheck);
+    let (request, request_bytes) = erase(1, &[target]);
+    relay.put(&request_bytes);
+    let (held, held_bytes) = note(3, "held");
+    relay.put(&held_bytes);
+    let (marker, marker_bytes) = erase(3, &[held]);
+    relay.put(&marker_bytes);
+    wait_for("the marker erasure", || {
+        has(&deny, &erase_line(&held, &marker))
+    });
+    assert!(!has(&deny, &erase_line(&target, &request)));
+    // The operator lifts the line by hand (copy, then rename).
+    let text = read(&deny).replace(&operator, "");
+    let tmp = deny.with_extension("tmp");
+    std::fs::write(&tmp, text).unwrap();
+    std::fs::rename(&tmp, &deny).unwrap();
+    wait_for("the erasure", || has(&deny, &erase_line(&target, &request)));
 }

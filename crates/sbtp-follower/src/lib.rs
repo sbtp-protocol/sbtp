@@ -18,8 +18,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::sync_channel;
-use std::time::Duration;
+use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+use std::time::{Duration, Instant};
 
 use decision::{Decision, Notice, decode};
 use sbtp_core::{BlockId, MAX_BLOCK_LEN};
@@ -30,6 +30,8 @@ const CHECK_AFTER: Duration = Duration::from_secs(3);
 /// Bound on pending erase targets (96 bytes each), so that requests naming blocks that never
 /// arrive cannot grow memory without limit.
 const MAX_PENDING: usize = 100_000;
+/// Pending targets fetched again per pass (F4), so that a pass never holds the decision loop long.
+const MAX_RECHECK: usize = 64;
 
 /// A block identifier or a public key.
 type Id = [u8; 32];
@@ -51,6 +53,8 @@ pub struct Config {
     pub own_relay: String,
     /// Trusted issuers (F1).
     pub issuers: Vec<Issuer>,
+    /// How often pending erase targets are fetched again (F4): 60 s from [`Config::parse`].
+    pub recheck: Duration,
 }
 
 impl Config {
@@ -70,7 +74,11 @@ impl Config {
     ///
     /// The first line that does not parse (a repeated issuer key included), or a missing setting.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut c = Self::default();
+        let recheck = Duration::from_secs(60);
+        let mut c = Self {
+            recheck,
+            ..Self::default()
+        };
         // No `wss://` support yet: an `https://` relay could never be streamed.
         let url = |u: &str| {
             u.starts_with("http://")
@@ -124,10 +132,23 @@ pub fn run(config: Config, stop: &Arc<AtomicBool>) -> Result<(), String> {
         std::thread::spawn(move || stream::follow(&s, &tx, &stop));
     }
     drop(tx);
-    let f = &mut Follower(config, BTreeSet::new(), None);
-    let stopped = || stop.load(Ordering::Relaxed);
+    let f = &mut Follower(config, BTreeSet::new(), None, [0; 32]);
+    let (stopped, mut last) = (|| stop.load(Ordering::Relaxed), Instant::now());
     // Ends when every stream has ended: after `stop`, or never (they reconnect forever).
-    for (issuer, block) in rx {
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(1));
+        // F4: a target denied here when its request was read is served once that line goes.
+        if last.elapsed() >= f.0.recheck {
+            last = Instant::now();
+            _ = f
+                .recheck(None)
+                .inspect_err(|error| tracing::warn!(%error, "recheck"));
+        }
+        let (issuer, block) = match event {
+            Ok(event) => event,
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => continue,
+        };
         // Nothing is skipped: a decision that cannot be written is retried, in order.
         while !stopped()
             && let Err(error) = f.handle(issuer, &block)
@@ -172,7 +193,8 @@ pub async fn with_relay(
 
 /// Configuration, the erase targets not held yet (F4): (target, key, request), and the own
 /// relay's `min_pow_difficulty`, read from its `/info` on first use.
-struct Follower(Config, BTreeSet<(Id, Id, Id)>, Option<u32>);
+/// and where the next recheck pass starts.
+struct Follower(Config, BTreeSet<(Id, Id, Id)>, Option<u32>, Id);
 
 impl Follower {
     /// Applies one valid block, read from `issuer`'s feed or from an unfiltered stream.
@@ -188,23 +210,57 @@ impl Follower {
         };
         let (block, id, key) = (valid.block(), valid.block_id().0, *valid.block().pubkey());
         // F4: a pending target arrived; denied only under its request's key.
-        let from = (id, [0; 32], [0; 32]);
-        let arrived: Vec<_> = self.1.range(from..).take_while(|p| p.0 == id).collect();
-        if !arrived.is_empty() {
-            let mine = arrived.iter().filter(|p| p.1 == key);
-            let lines: Vec<_> = mine.map(|p| erase_line(&id, &p.2)).collect();
-            self.edit(&lines, |_| false)?;
-            self.1.retain(|p| p.0 != id);
-        }
+        self.resolve(id, key)?;
         let parents: Vec<Id> = block.parents().iter().map(|p| p.0).collect();
         let feed = issuer.and_then(|i| self.0.issuers.get(i));
         // F3: only the issuer's own notices, on its own feed root.
         let trusted = feed.filter(|is| is.0 == key && parents.first() == Some(&is.1));
+        let trusted = trusted.map(|is| is.2);
         match (decode(&parents, block.payload()), feed.is_some(), trusted) {
             (Some(Decision::Erase(targets)), false, _) => self.erase(id, key, &targets, d),
-            (Some(Decision::Notice(n)), _, Some(is)) => self.notice(id, key, is.2, &n),
+            (Some(Decision::Notice(n)), _, Some(auto)) => self.notice(id, key, auto, &n),
             _ => Ok(()),
         }
+    }
+
+    /// F4: `target`, by `author`, is held: its pending entries with that key are denied, the
+    /// others dropped.
+    fn resolve(&mut self, target: Id, author: Id) -> Result<(), String> {
+        let from = (target, [0; 32], [0; 32]);
+        let entries: Vec<_> = self
+            .1
+            .range(from..)
+            .take_while(|p| p.0 == target)
+            .copied()
+            .collect();
+        let mine = entries.iter().filter(|p| p.1 == author);
+        let lines: Vec<_> = mine.map(|p| erase_line(&target, &p.2)).collect();
+        if !lines.is_empty() {
+            self.edit(&lines, |_| false)?;
+        }
+        for p in &entries {
+            self.1.remove(p);
+        }
+        Ok(())
+    }
+
+    /// F4: fetches pending targets again, each once, at most `MAX_RECHECK`: `only` these, or the
+    /// next distinct ones after the last pass. One answer serves all of a target's entries.
+    fn recheck(&mut self, only: Option<&[Id]>) -> Result<(), String> {
+        let Some(d) = self.2 else { return Ok(()) };
+        let after = |t: Id| self.1.range((t, [255; 32], [255; 32])..).next();
+        let first = after(self.3).or_else(|| self.1.first()).map(|p| p.0);
+        let next = std::iter::successors(first, |t| after(*t).map(|p| p.0));
+        let targets: Vec<Id> =
+            only.map_or_else(|| next.take(MAX_RECHECK).collect(), <[Id]>::to_vec);
+        for t in targets.into_iter().take(MAX_RECHECK) {
+            self.3 = t;
+            if let Some(bytes) = stream::block(&self.0.own_relay, &t, d)? {
+                let author = sbtp_core::parse(&bytes).map(|b| *b.pubkey());
+                self.resolve(t, author.map_err(|_| "target")?)?;
+            }
+        }
+        Ok(())
     }
 
     /// F4: a target held with the request's key is denied, for good; one held with another key
@@ -227,7 +283,7 @@ impl Follower {
     }
 
     /// F5 and F7 for the notice `id` of `issuer`.
-    fn notice(&self, id: Id, issuer: Id, auto: bool, n: &Notice) -> Result<(), String> {
+    fn notice(&mut self, id: Id, issuer: Id, auto: bool, n: &Notice) -> Result<(), String> {
         let mark = format!("# follower notice {} {}", hex(&id), hex(&issuer));
         let blocks = n.blocks.iter().map(|b| format!("block {} {mark}", hex(b)));
         let keys = n.keys.iter().map(|k| format!("key {} {mark}", hex(k)));
@@ -248,7 +304,15 @@ impl Follower {
             let target = target.and_then(|h| h.parse::<BlockId>().ok());
             matches!(mark.as_slice(), ["follower", "notice", _, k] if *k == issuer)
                 && target.is_some_and(|t| n.blocks.contains(&t.0))
-        })
+        })?;
+        // F4: an erase request read while a target was denied here (`451`) left it pending.
+        // Once the relay has reloaded the file (one wait per notice), fetch each lifted target
+        // once. The block is served meanwhile, for a few seconds.
+        if self.1.iter().any(|p| n.blocks.contains(&p.0)) {
+            std::thread::sleep(CHECK_AFTER);
+            self.recheck(Some(&n.blocks))?;
+        }
+        Ok(())
     }
 
     /// F5: adds the notice to `review.txt` once, as the lines the operator would paste.
