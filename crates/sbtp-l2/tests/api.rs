@@ -1,4 +1,9 @@
 //! Targeted tests of the API and of the profile details the vectors do not pin.
+//!
+//! Which error is reported for a payload with several defects inside one step of GRAMMAR §6 is an
+//! implementation choice, not an interoperability requirement (GRAMMAR §6); the tests below that
+//! pin such a choice (`head_level_profile_details`, `step_6_reports_edge_order_before_coverage`)
+//! only keep this implementation stable.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, missing_docs)]
 

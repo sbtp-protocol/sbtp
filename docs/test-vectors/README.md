@@ -13,7 +13,7 @@ review `docs/security/2026-11-18-sbtp-core-m2.md`, then regenerated in place onc
 replaced (`valid_8_parents`, `valid_max_size`, `f2_65910_bytes`, `f5_9_parents`), the 78 others
 byte-identical. This is the last change to `v1/` before publication.
 
-Layer 2 grammar vectors: `l2-v1/`, 70 vectors for `GRAMMAR.md`, described in the section "Layer 2
+Layer 2 grammar vectors: `l2-v1/`, 71 vectors for `GRAMMAR.md`, described in the section "Layer 2
 grammar vectors" below. Vectors for application kinds belong to each application's specification.
 
 Graph access vectors (planned, ADR 0040, accepted; not generated yet, not frozen): `graph-v1/uri.json` (SBTP URI parsing) and
@@ -53,8 +53,9 @@ handed to another implementation. A published set never changes; a format change
 
 - Generator: `crates/sbtp-core/examples/gen_vectors.rs`. It computes every expected outcome without calling
   `sbtp-core` (own `block_id` recomputation, own evaluation of V1 to V6).
-  - `cargo run -p sbtp-core --features vector-gen --example gen_vectors -- --check` verifies the set and
-    writes nothing.
+  - On `legacy/v0.2`, `cargo run -p sbtp-core --features vector-gen --example gen_vectors -- --check`
+    verifies the set and writes nothing. v1 has no layer 0 generator: there,
+    `cargo test -p sbtp-core --test vectors` checks the set.
   - Without flag, it writes only missing files and never overwrites an existing one.
   - `--fuzz-seeds [DIR]` writes fuzz seeds (default `fuzz/corpus/decode_block/`, see `fuzz/README.md`).
 - Loader test: `crates/sbtp-core/tests/vectors.rs`, run by `cargo test --workspace`.
@@ -181,7 +182,7 @@ must be built as SBTP blocks.
 
 ## Layer 2 grammar vectors
 
-**Set `l2-v1/`, 70 vectors. Not frozen**: a security review checks that each negative vector
+**Set `l2-v1/`, 71 vectors. Not frozen**: a security review checks that each negative vector
 discriminates its rule before the set is frozen. The grammar is `GRAMMAR.md`; the error names are
 those of its §6.
 
@@ -224,6 +225,8 @@ One JSON file per case:
 - Each negative vector differs from a valid payload in the targeted rule only, so it fails on that rule
   alone. The generator builds each one as a pair, the vector and its repaired twin, and both the
   generator and the test `every_negative_vector_discriminates_its_rule` check that the twin is valid.
+- So no vector has two defects: none depends on which error an implementation reports for a payload
+  with several defects inside one step of `GRAMMAR.md` §6, which the grammar leaves open.
 - A published set never changes; a change creates `l2-v2/`.
 
 ### Cases
@@ -242,7 +245,7 @@ One JSON file per case:
 - `EdgeShape`: `p_and_block`, `no_target`, `no_rel`, `extra_edge_key`. `EdgeTargetValue`: `p_negative`,
   `block_31_bytes`. `ParentIndexOutOfRange`: `p_equals_n`. `BlockTargetIsParent`: `block_is_parent`.
   `BadMeta`: `meta_empty`, `meta_not_map`. `InvalidVerb`: `rel_empty`, `rel_65_bytes`,
-  `rel_bad_label`, `rel_sbtp_prefix`, `rel_bytes_31`. `TargetFormNotAllowed`: `in_block`,
+  `rel_single_label_65_bytes`, `rel_bad_label`, `rel_sbtp_prefix`, `rel_bytes_31`. `TargetFormNotAllowed`: `in_block`,
   `retracts_block`, `refutes_block`. `BadSpan`: `span_length_0`, `span_negative`, `span_3_elements`,
   `span_past_65535`.
 - `EdgeOrder`: `p_decreasing`, `causal_after_block`. `UncoveredParent`: `first_p_not_0`, `p_skips`,

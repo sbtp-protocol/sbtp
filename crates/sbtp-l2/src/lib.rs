@@ -29,7 +29,7 @@ use error::fail_if;
 pub const NOTE_KIND: &str = "sbtp.note";
 /// Most edges in one payload (G4).
 pub const MAX_EDGES: u64 = 64;
-/// Longest `kind` and extension verb, in bytes (G3, G9).
+/// Longest `kind` and text `rel`, in bytes (G3, G9).
 pub const MAX_NAME_LEN: usize = 64;
 
 /// The eight core verbs of GRAMMAR §4. Only `cites` and `derived_from` accept a `block` target;
@@ -145,7 +145,7 @@ fn is_label(s: &str) -> bool {
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// G3, G9 (3): at most 64 bytes, two or more labels.
+/// G3, G9: at most 64 bytes, two or more labels.
 fn is_name(s: &str) -> bool {
     s.len() <= MAX_NAME_LEN && s.contains('.') && s.split('.').all(is_label)
 }
@@ -209,6 +209,7 @@ fn decode_edge<'a>(r: &mut Reader<'a>, parents: Option<&[[u8; 32]]>) -> Result<E
     // G9: the four forms of `rel`.
     let rel = if let Ok(s) = Reader::new(rel).text(E::InvalidVerb) {
         match s {
+            _ if s.len() > MAX_NAME_LEN => return Err(E::InvalidVerb),
             _ if CORE_VERBS.contains(&s) => Rel::Core(s),
             _ if is_label(s) => Rel::Unknown(s),
             _ if is_name(s) && !s.starts_with("sbtp.") => Rel::Extension(s),

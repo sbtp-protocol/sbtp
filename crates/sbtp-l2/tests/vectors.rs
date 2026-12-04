@@ -81,8 +81,8 @@ fn files_are_what_the_generator_writes() {
         let disk = std::fs::read_to_string(dir().join(&name)).unwrap();
         assert_eq!(disk, text, "{name} differs from the generator");
     }
-    // GRAMMAR §8 / README: 70 vectors, 13 valid, 1 reader vector, 56 negative.
-    assert_eq!(names.len(), 70);
+    // README: 71 vectors, 13 valid, 1 reader vector, 57 negative.
+    assert_eq!(names.len(), 71);
 }
 
 #[test]

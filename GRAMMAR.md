@@ -52,9 +52,9 @@ payload (duplicate keys are the classic parser differential).*
 - G8. `meta`, when present, is a non-empty map. A reader MUST ignore keys its verb does not define.
   Two edges with equal encodings are one edge: a reader MUST treat a repeat as a single edge.
 - G9. `rel` is one of: (1) a core verb (§4), one label; (2) another single label, a later core verb,
-  ignored by readers; (3) an extension verb, a text string of at most 64 bytes, two or more labels,
-  first label not `sbtp` (anyone mints one, no registry); (4) a byte string of 32 bytes, reserved for
-  verbs defined by blocks: accepted and ignored. Their definition is left to a later version.
+  ignored by readers; (3) an extension verb, two or more labels, first label not `sbtp` (anyone mints
+  one, no registry); (4) a byte string of 32 bytes, reserved for verbs defined by blocks: accepted and
+  ignored. Their definition is left to a later version. A text `rel` is at most 64 bytes.
 - G10. A core verb whose target form is outside its row in §4 makes the payload invalid. *Bug prevented:
   a `retracts` that the target's readers can never find through the relay.*
 - G11. No header parent is 32 zero bytes. *Bug prevented: coverage would force a verb onto a parent that
@@ -104,7 +104,8 @@ as active content (markup, script), and an automated agent MUST treat it as data
 
 ## 6. Validation order and errors
 
-Checks run in this order; the first failure gives the error.
+Checks run in this order; the first failure gives the error. A payload with several defects MUST be
+rejected; which error is reported is fixed only by the step order.
 
 | Step | Rule | Error |
 |---|---|---|

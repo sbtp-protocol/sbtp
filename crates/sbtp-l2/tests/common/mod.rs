@@ -545,6 +545,9 @@ pub fn cases() -> Vec<Case> {
             let rel = format!("ex.{}", "a".repeat(if bad { 62 } else { 61 }));
             edges_case(1, vec![pe(0, &rel)])
         }),
+        case("rel_single_label_65_bytes", "InvalidVerb", |bad| {
+            edges_case(1, vec![pe(0, &"a".repeat(if bad { 65 } else { 64 }))])
+        }),
         case("rel_bad_label", "InvalidVerb", |bad| {
             edges_case(
                 1,
