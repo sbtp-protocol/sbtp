@@ -112,8 +112,8 @@ fn notices_policies_and_undeny_scope() {
     let (erase_t3, erase_bytes) = erase(1, &[t3]);
     relay.put(&erase_bytes);
     // The erasure is applied before any notice: the erase request and the notices come on
-    // different streams, and an erase request read after a notice denied its target is lost
-    // (`repro_erase_after_notice_deny`).
+    // different streams, and an erase request read after a notice denied its target waits for
+    // the undeny (`erase_request_for_a_denied_target`), which comes only at the end here.
     let erasure = erase_line(&t3, &erase_t3);
     wait_for("the erasure", || has(&relay.deny_file(), &erasure));
     let (deny_auto, auto_bytes) = notice(11, auto, true, &[t1, t2, t3], &[], &[]);
@@ -412,13 +412,11 @@ fn flaky_proxy(upstream: &str, fail: String) -> (String, Arc<AtomicBool>) {
     (url, failed)
 }
 
-/// Known bug, reported, not fixed yet: an erase request read after a notice already denied its
-/// target is lost. The fetch answers `451`, read as "not held", so the target goes pending, and it
-/// never arrives again on a stream: the erasure line is never written, and a later `undeny`
-/// serves the block again despite its author's request.
+/// F4 with F7: an erase request read while a notice denies its target cannot fetch it (`451`), so
+/// the target waits. When the notice's issuer lifts it, the follower fetches it again and the
+/// erasure applies: the block stays denied, by its author's request.
 #[test]
-#[ignore = "known bug: erase request for a target already denied by a notice is lost"]
-fn repro_erase_after_notice_deny() {
+fn erase_request_for_a_denied_target() {
     let relay = Relay::start();
     let (t, t_bytes) = note(1, "t");
     relay.put(&t_bytes);
@@ -432,10 +430,12 @@ fn repro_erase_after_notice_deny() {
     let (request, request_bytes) = erase(1, &[t]);
     relay.put(&request_bytes);
     let deny = relay.deny_file();
-    std::thread::sleep(Duration::from_secs(12));
-    assert!(
-        has(&deny, &erase_line(&t, &request)),
-        "erasure lost:\n{}",
-        read(&deny)
-    );
+    // The request is read once its position is past; nothing to write while `t` is denied.
+    std::thread::sleep(Duration::from_secs(2));
+    relay.put(&notice(11, root, false, &[t], &[], &[]).1);
+    let line = erase_line(&t, &request);
+    wait_for("the erasure after the undeny", || has(&deny, &line));
+    let text = read(&deny);
+    assert!(!text.contains("follower notice"), "{text}");
+    wait_for("451", || relay.status(&t) == 451);
 }

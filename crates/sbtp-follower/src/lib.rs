@@ -200,9 +200,10 @@ impl Follower {
         let feed = issuer.and_then(|i| self.0.issuers.get(i));
         // F3: only the issuer's own notices, on its own feed root.
         let trusted = feed.filter(|is| is.0 == key && parents.first() == Some(&is.1));
+        let trusted = trusted.map(|is| is.2);
         match (decode(&parents, block.payload()), feed.is_some(), trusted) {
             (Some(Decision::Erase(targets)), false, _) => self.erase(id, key, &targets, d),
-            (Some(Decision::Notice(n)), _, Some(is)) => self.notice(id, key, is.2, &n),
+            (Some(Decision::Notice(n)), _, Some(auto)) => self.notice(id, key, auto, &n, d),
             _ => Ok(()),
         }
     }
@@ -227,7 +228,7 @@ impl Follower {
     }
 
     /// F5 and F7 for the notice `id` of `issuer`.
-    fn notice(&self, id: Id, issuer: Id, auto: bool, n: &Notice) -> Result<(), String> {
+    fn notice(&mut self, id: Id, issuer: Id, auto: bool, n: &Notice, d: u32) -> Result<(), String> {
         let mark = format!("# follower notice {} {}", hex(&id), hex(&issuer));
         let blocks = n.blocks.iter().map(|b| format!("block {} {mark}", hex(b)));
         let keys = n.keys.iter().map(|k| format!("key {} {mark}", hex(k)));
@@ -248,7 +249,28 @@ impl Follower {
             let target = target.and_then(|h| h.parse::<BlockId>().ok());
             matches!(mark.as_slice(), ["follower", "notice", _, k] if *k == issuer)
                 && target.is_some_and(|t| n.blocks.contains(&t.0))
-        })
+        })?;
+        // F4: an erase request read while its target was denied here (`451`) left it pending,
+        // and it will not pass on a stream again: fetch the lifted targets once more. The relay
+        // reloads its deny file every 2 s, so wait (10 s at most) until it serves the target,
+        // unless the file still denies it (another line: it stays pending).
+        let text = read(&self.0.deny_file)?;
+        let lifted = self.1.iter().filter(|p| n.blocks.contains(&p.0));
+        for p in lifted.copied().collect::<Vec<_>>() {
+            if text.contains(&format!("block {}", hex(&p.0))) {
+                continue;
+            }
+            for _ in 0..10 {
+                if stream::block(&self.0.own_relay, &p.0, d)?.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            self.1.remove(&p); // put back by `erase` if still not served
+            self.erase(p.2, p.1, &[p.0], d)
+                .inspect_err(|_| _ = self.1.insert(p))?;
+        }
+        Ok(())
     }
 
     /// F5: adds the notice to `review.txt` once, as the lines the operator would paste.
