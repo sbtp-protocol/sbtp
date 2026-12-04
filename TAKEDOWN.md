@@ -12,8 +12,8 @@ request of NIP-09; SBTP differs in that the relay stays dumb and a separate foll
 
 The author withdraws up to 8 of its own blocks, and asks relays to stop serving them.
 
-- E1. The block has 1 to 8 header parents, the targets. Every edge has `rel` `retracts` and a `p`
-  target; so, by coverage (G7), every parent is retracted. No `block` edge.
+- E1. The block has 1 to 8 header parents, the targets. Every edge has `rel` `retracts`, so a `p`
+  target (G10); by coverage (G7), every parent is retracted.
 - E2. `body` is a map; no key is defined; a reader MUST ignore its keys.
 - Same author: `validate` cannot check it (`GRAMMAR.md` §4). A target whose PubKey differs from the
   request's is not retracted and MUST NOT be denied because of it.
@@ -23,13 +23,14 @@ The author withdraws up to 8 of its own blocks, and asks relays to stop serving 
 
 A trusted issuer (a service, a flagger, an operator) asks for the denial, or its end, of blocks or keys.
 
-- N1. Parent 0 is the issuer's **feed root**, named by exactly one edge, `{"p": 0, "rel": "in"}`. The
-  feed root is any block of the issuer (an `sbtp.note` does); it needs no kind of its own. A follower
+- N1. Parent 0 is the issuer's **feed root**, named by exactly one edge, `{"p": 0, "rel": "in"}`;
+  a `meta` on it is allowed and ignored. An identical repeat is one edge (G8); two `in` edges on
+  parent 0 that differ in any byte are two, and the block is invalid. The feed root is any block of the issuer (an `sbtp.note` does); it needs no kind of its own. A follower
   subscribes to `/subscribe?parent=<feed root>` and gets every notice of that issuer.
 - N2. Block targets: every other edge is `cites`, with a `p` from 1 (up to 7 targets, listed by
   `/query?parent=<target>`) or a `block` target (up to 63 in all, found only through the feed). A
   generic reader reads them as "refers to", which is true; `span` is ignored here.
-- N3. Key targets: public keys are not blocks, so they go in the body, never in an edge.
+- N3. Key targets: a public key is not a block, so it is never a block target; keys go in the body.
 - N4. `body` is a map (other keys ignored):
   ```
   { "action": "deny" / "undeny",
@@ -38,6 +39,10 @@ A trusted issuer (a service, a flagger, an operator) asks for the denial, or its
     ? "ref": tstr .size (1..64) }  ; an opaque case reference
   ```
 - N5. A notice names at least one target: a block (N2) or a key (N3).
+- In both kinds every edge MUST use the verb its rule names (`retracts`; `in` on parent 0, `cites`
+  on targets): any other verb, extension verb or 32-byte `rel` makes the block invalid (narrowing G9).
+- `keys` counts entries as encoded, repeats included (as G4). Lengths of `category` and `ref` are in
+  bytes of their UTF-8 encoding.
 - Categories: `illegal`, `terrorist`, `erasure` (made on the author's behalf), `other`. A follower treats
   an unknown category as `other`. A notice MUST NOT carry personal data or a detailed reason: the
   category and `ref` are enough, and the reason reaches the author by other means.
