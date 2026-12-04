@@ -30,7 +30,7 @@ A trusted issuer (a service, a flagger, an operator) asks for the denial, or its
   `/subscribe?parent=<feed root>` and gets every notice of that issuer.
 - N2. Block targets: every other edge is `cites`, with a `p` from 1 (up to 7 targets, listed by
   `/query?parent=<target>`) or a `block` target (up to 63 in all, found only through the feed). A
-  generic reader reads them as "refers to", which is true; `span` is ignored here.
+  generic reader reads them as "refers to", which is true; a well-formed `span` is ignored here.
 - N3. Key targets: a public key is not a block, so it is never a block target; keys go in the body.
 - N4. `body` is a map (other keys ignored):
   ```

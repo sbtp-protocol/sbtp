@@ -183,8 +183,8 @@ must be built as SBTP blocks.
 
 ## Layer 2 grammar vectors
 
-**Set `l2-v1/`, 84 vectors. Not frozen**: a security review checks that each negative vector
-discriminates its rule before the set is frozen. The grammar is `GRAMMAR.md`; the error names are
+**Set `l2-v1/`, 84 vectors. Frozen** (2026-12-04, after the security review
+`docs/security/2026-12-04-l2-grammar-review.md`): its files never change. The grammar is `GRAMMAR.md`; the error names are
 those of its §6.
 
 - Generator: `crates/sbtp-l2/examples/gen_vectors.rs`, cases in `crates/sbtp-l2/tests/common/mod.rs`.
@@ -260,8 +260,8 @@ One JSON file per case:
 
 ## Takedown vectors
 
-**Set `takedown-v1/`, 47 vectors (15 valid, 31 negative, 1 step order). Not frozen**: a security review checks that each negative vector
-discriminates its rule before the set is frozen. They test step 7 of `GRAMMAR.md` §6 for the kinds
+**Set `takedown-v1/`, 47 vectors (15 valid, 31 negative, 1 step order). Frozen** (2026-12-04, after
+the security review `docs/security/2026-12-04-l2-takedown-review.md`): its files never change. They test step 7 of `GRAMMAR.md` §6 for the kinds
 `sbtp.erase_request` (rules E1, E2) and `sbtp.notice` (N1 to N5) of `TAKEDOWN.md` §3. `l2-v1/` is
 frozen and does not change.
 
