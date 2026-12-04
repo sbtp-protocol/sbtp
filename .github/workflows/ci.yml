@@ -76,8 +76,9 @@ jobs:
       - name: sbtp-l2 for wasm32
         run: cargo build -p sbtp-l2 --target wasm32-unknown-unknown --locked
 
-      # The layer 2 vectors are exactly what the generator writes (docs/test-vectors/README.md).
-      - name: Layer 2 vectors intact
+      # The layer 2 vector sets, l2-v1 and takedown-v1, are exactly what the generator writes
+      # (docs/test-vectors/README.md).
+      - name: Layer 2 and takedown vectors intact
         run: cargo run -p sbtp-l2 --features vector-gen --example gen_vectors --locked -- --check
 
   deny:

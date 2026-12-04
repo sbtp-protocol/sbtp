@@ -27,5 +27,7 @@ parents; bit 4: parent 0 all zeros); the rest is the payload. The oracles are in
 cargo +nightly fuzz run decode_l2 fuzz/corpus/decode_l2 -- -max_len=4096 -max_total_time=300
 ```
 
-Seeds: each `docs/test-vectors/l2-v1/` payload behind a control byte giving its number of parents,
+It also drives the takedown readers (`Envelope::erase_targets`, `Envelope::notice`, `TAKEDOWN.md` §3).
+Seeds: each `docs/test-vectors/l2-v1/` and `takedown-v1/` payload behind a control byte giving its
+number of parents,
 written to the gitignored `fuzz/corpus/decode_l2/`.

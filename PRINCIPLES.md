@@ -67,8 +67,8 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
 | Spec | 1 page |
 | `GRAMMAR.md` (layer 2 grammar) | about 130 lines |
 | `TAKEDOWN.md` (erasure requests, notices, follower) | about 100 lines |
-| Rust `sbtp-l2` | ≤ 500 lines |
-| `sbtp-core` | ≤ 1,000 lines |
+| Rust `sbtp-l2` | ≤ 620 lines |
+| `sbtp-core` | ≤ 880 lines |
 | Relay | 600 to 1,000 lines |
 | CLI | ≤ 300 lines |
 | JavaScript client (separate repository) | 600 to 900 lines, pure TypeScript, no WASM required |
@@ -135,3 +135,5 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
   lines.
 - 2026-12-04: several relays: a decision goes where its targets went, mirrors carry decision blocks, and
   a reader of several relays applies `retracts` and trusted notices itself, never one relay's `451`.
+- 2026-12-04: `sbtp-l2` budget raised from 500 to 620 lines for the takedown kinds in `validate`
+  (measured 614), taken from `sbtp-core`'s unused headroom (1,000 to 880): the total is unchanged.

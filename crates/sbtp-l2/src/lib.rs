@@ -3,8 +3,9 @@
 //! The SBTP v1 layer 2 grammar (`GRAMMAR.md`): payloads `{v, kind, edges, body}` in deterministic
 //! CBOR. [`validate`] reads a payload and its block's header parents and returns the decoded
 //! [`Envelope`] or the first [`L2Error`] of `GRAMMAR.md` §6; [`encode`] builds a valid payload;
-//! [`slice_span`] applies the reader rule of a `span`. In this crate, "GRAMMAR §x" and "Gx" name a
-//! section or rule of `GRAMMAR.md`.
+//! [`slice_span`] applies the reader rule of a `span`; [`Envelope::erase_targets`] and
+//! [`Envelope::notice`] read the two kinds of `TAKEDOWN.md`. In this crate, "GRAMMAR §x" and "Gx"
+//! name a section or rule of `GRAMMAR.md`, "TAKEDOWN Ex" and "TAKEDOWN Nx" one of `TAKEDOWN.md`.
 //!
 //! A payload that fails is not a grammar payload, and the block stays a valid layer 0 block.
 //! Nothing here panics on input or recurses on it; validation allocates nothing.
@@ -27,6 +28,12 @@ use error::fail_if;
 
 /// The neutral claim kind of GRAMMAR §5.
 pub const NOTE_KIND: &str = "sbtp.note";
+/// The author's erasure request of TAKEDOWN §1.
+pub const ERASE_KIND: &str = "sbtp.erase_request";
+/// The issuer's notice of TAKEDOWN §2.
+pub const NOTICE_KIND: &str = "sbtp.notice";
+/// The notice categories of TAKEDOWN §2. A reader reads any other category as `other`.
+pub const CATEGORIES: [&str; 4] = ["illegal", "terrorist", "erasure", "other"];
 /// Most edges in one payload (G4).
 pub const MAX_EDGES: u64 = 64;
 /// Longest `kind` and text `rel`, in bytes (G3, G9).
@@ -94,6 +101,7 @@ pub struct Envelope<'a> {
     pub body: &'a [u8],
     edges: &'a [u8],
     edge_count: u64,
+    parents: usize,
 }
 
 impl<'a> Envelope<'a> {
@@ -111,6 +119,139 @@ impl<'a> Envelope<'a> {
     pub fn note_text(&self) -> Option<&'a str> {
         let text = map_get(self.body, "text").filter(|_| self.kind == NOTE_KIND)?;
         Reader::new(text).text(E::BadNoteBody).ok()
+    }
+
+    /// The header parent indexes an `sbtp.erase_request` retracts: all of them (TAKEDOWN E1).
+    /// `None` for another kind. A target whose `PubKey` differs from the request's is not retracted
+    /// (TAKEDOWN §1): the caller checks it on the target block.
+    #[must_use]
+    pub fn erase_targets(&self) -> Option<impl Iterator<Item = u8> + use<>> {
+        let n = u8::try_from(self.parents).ok();
+        Some(0..n.filter(|_| self.kind == ERASE_KIND)?)
+    }
+
+    /// The decoded `sbtp.notice` (TAKEDOWN §2); `None` for another kind. Also the check of
+    /// TAKEDOWN N1 to N5 that [`validate`] runs.
+    #[must_use]
+    pub fn notice(&self) -> Option<Notice<'a>> {
+        // TAKEDOWN N2: up to 7 `p` targets after the feed root, so at most 8 header parents.
+        fail_if(self.kind != NOTICE_KIND || self.parents > 8, E::BadNotice).ok()?;
+        let (mut feeds, mut targets) = (0u8, false);
+        for e in self.edges() {
+            match (e.target, e.rel) {
+                // TAKEDOWN N1: the feed root, parent 0, is named by exactly one edge, `in`. A
+                // repeat of one encoding is one edge (G8).
+                (Target::Parent(0), Rel::Core("in")) => feeds = feeds.saturating_add(1),
+                // TAKEDOWN N2: every other edge is `cites`, with a `p` from 1 or a `block`.
+                (Target::Parent(1..) | Target::Block(_), Rel::Core("cites")) => targets = true,
+                _ => return None,
+            }
+        }
+        // TAKEDOWN N4: `body` is a map; `action` and `category` required; other keys ignored.
+        let mut r = Reader::new(self.body);
+        let (mut action, mut category, mut keys, mut reference) = (None, None, &[][..], None);
+        for _ in 0..r.expect(MAP, E::BadNotice).ok()? {
+            let key = r.text(E::BadNotice).ok()?;
+            let value = r.skip().ok()?;
+            let mut v = Reader::new(value);
+            match key {
+                "action" => match v.text(E::BadNotice).ok()? {
+                    "deny" => action = Some(Action::Deny),
+                    "undeny" => action = Some(Action::Undeny),
+                    _ => return None,
+                },
+                // A label `[a-z][a-z0-9_]*` of at most 32 bytes; an unknown one reads as `other`.
+                "category" => {
+                    let c = v
+                        .text(E::BadNotice)
+                        .ok()
+                        .filter(|c| c.len() <= 32 && is_label(c))?;
+                    category = Some(if CATEGORIES.contains(&c) { c } else { "other" });
+                }
+                // 1 to 64 byte strings of 32 bytes.
+                "keys" => {
+                    let n = v
+                        .expect(ARRAY, E::BadNotice)
+                        .ok()
+                        .filter(|n| (1..=64).contains(n))?;
+                    (0..n)
+                        .try_for_each(|_| v.id32(E::BadNotice).map(|_| ()))
+                        .ok()?;
+                    keys = value;
+                }
+                // 1 to 64 bytes.
+                "ref" => {
+                    let s = v
+                        .text(E::BadNotice)
+                        .ok()
+                        .filter(|s| (1..=64).contains(&s.len()))?;
+                    reference = Some(s);
+                }
+                _ => {}
+            }
+        }
+        // TAKEDOWN N5: at least one target, a block (N2) or a key (N3).
+        fail_if(feeds != 1 || (!targets && keys.is_empty()), E::BadNotice).ok()?;
+        Some(Notice {
+            action: action?,
+            category: category?,
+            reference,
+            keys,
+            edges: self.edges(),
+        })
+    }
+}
+
+/// The `action` of an `sbtp.notice` (TAKEDOWN N4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    /// `deny`: stop serving the targets.
+    Deny,
+    /// `undeny`: end an earlier `deny` of the same issuer.
+    Undeny,
+}
+
+/// A block target of an `sbtp.notice` (TAKEDOWN N2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BlockTarget {
+    /// A header parent, from index 1 (parent 0 is the feed root).
+    Parent(u8),
+    /// A `block` edge target.
+    Block([u8; 32]),
+}
+
+/// A valid `sbtp.notice` (TAKEDOWN §2), borrowed from the payload. The feed root is parent 0.
+#[derive(Clone, Debug)]
+pub struct Notice<'a> {
+    /// `action`.
+    pub action: Action,
+    /// `category`, or `other` for a category TAKEDOWN §2 does not define.
+    pub category: &'a str,
+    /// `ref`, an opaque case reference.
+    pub reference: Option<&'a str>,
+    keys: &'a [u8],
+    edges: Edges<'a>,
+}
+
+impl<'a> Notice<'a> {
+    /// The public keys of `keys` (TAKEDOWN N3), in payload order. A repeat counts once: a caller
+    /// treats the result as a set.
+    pub fn keys(&self) -> impl Iterator<Item = [u8; 32]> + use<'a> {
+        let mut r = Reader::new(self.keys);
+        let n = r.expect(ARRAY, E::BadNotice).unwrap_or(0);
+        (0..n).map_while(move |_| r.id32(E::BadNotice).ok().copied())
+    }
+
+    /// The block targets (TAKEDOWN N2), in edge order. Two `cites` edges that differ only in
+    /// `meta` give one target twice: a caller treats the result as a set.
+    pub fn block_targets(&self) -> impl Iterator<Item = BlockTarget> + use<'a> {
+        self.edges.clone().filter_map(|e| match (e.rel, e.target) {
+            (Rel::Core("cites"), Target::Parent(p)) => {
+                u8::try_from(p).ok().map(BlockTarget::Parent)
+            }
+            (Rel::Core("cites"), Target::Block(id)) => Some(BlockTarget::Block(*id)),
+            _ => None,
+        })
     }
 }
 
@@ -304,10 +445,26 @@ pub fn validate<'a>(parents: &[[u8; 32]], payload: &'a [u8]) -> Result<Envelope<
         body,
         edges,
         edge_count,
+        parents: parents.len(),
     };
     // Step 7, GRAMMAR §5: an `sbtp.note` body is a map with a text `text`.
     let bad_note = kind == NOTE_KIND && envelope.note_text().is_none();
     fail_if(bad_note, E::BadNoteBody)?;
+    if kind == ERASE_KIND {
+        // TAKEDOWN E1: 1 to 8 header parents; every edge `retracts` a `p` (no `block` edge), so
+        // by coverage (G7) every parent is retracted.
+        let retracts =
+            |e: Edge<'_>| matches!(e.target, Target::Parent(_)) && e.rel == Rel::Core("retracts");
+        let bad_edges = !(1..=8).contains(&parents.len()) || !envelope.edges().all(retracts);
+        // TAKEDOWN E2: `body` is a map; no key is defined.
+        let bad_body = Reader::new(body).expect(MAP, E::BadEraseRequest).is_err();
+        fail_if(bad_edges || bad_body, E::BadEraseRequest)?;
+    }
+    // Step 7, TAKEDOWN N1 to N5.
+    fail_if(
+        kind == NOTICE_KIND && envelope.notice().is_none(),
+        E::BadNotice,
+    )?;
     Ok(envelope)
 }
 

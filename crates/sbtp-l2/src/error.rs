@@ -67,6 +67,10 @@ pub enum L2Error {
     UncoveredParent,
     /// Step 7, §5: an `sbtp.note` body that is not a map with a text `text`.
     BadNoteBody,
+    /// Step 7, `TAKEDOWN.md` §3: an `sbtp.erase_request` that breaks E1 or E2.
+    BadEraseRequest,
+    /// Step 7, `TAKEDOWN.md` §3: an `sbtp.notice` that breaks one of N1 to N5.
+    BadNotice,
 }
 
 /// The error name of `GRAMMAR.md` §6, as written in the test vectors (the variant's name).

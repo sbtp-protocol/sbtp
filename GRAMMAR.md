@@ -57,7 +57,7 @@ payload (duplicate keys are the classic parser differential).*
   ignored by readers; (3) an extension verb, two or more labels, first label not `sbtp` (anyone mints
   one, no registry); (4) a byte string of 32 bytes, reserved for verbs defined by blocks: accepted and
   ignored. Their definition is left to a later version. A text `rel` is at most 64 bytes. The single
-  label `sbtp` is an ordinary form (2) label.
+  label `sbtp` is an ordinary form (2) label. The two kinds of `TAKEDOWN.md` allow only their verbs.
 - G10. A core verb whose target form is outside its row in §4 makes the payload invalid. *Bug prevented:
   a `retracts` that the target's readers can never find through the relay.*
 - G11. No header parent is 32 zero bytes. *Bug prevented: coverage would force a verb onto a parent that
