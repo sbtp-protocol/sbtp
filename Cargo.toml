@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/sbtp-core", "crates/sbtp-relay", "examples/cli"]
+members = ["crates/sbtp-core", "crates/sbtp-l2", "crates/sbtp-relay", "examples/cli"]
 resolver = "3"
 
 [workspace.package]

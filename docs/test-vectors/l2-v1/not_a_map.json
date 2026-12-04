@@ -1,0 +1,7 @@
+{
+  "name": "not_a_map",
+  "parents": [],
+  "payload_hex": "8401006665782e646f6380",
+  "diag": "[1, 0, \"ex.doc\", []]",
+  "expected": "BadEnvelope"
+}

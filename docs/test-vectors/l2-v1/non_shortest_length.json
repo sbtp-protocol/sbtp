@@ -1,0 +1,7 @@
+{
+  "name": "non_shortest_length",
+  "parents": [],
+  "payload_hex": "a461760164626f647978026869646b696e646665782e646f6365656467657380",
+  "diag": "{\"v\": 1, \"body\": \"hi\"_0, \"kind\": \"ex.doc\", \"edges\": []}",
+  "expected": "NonShortestForm"
+}

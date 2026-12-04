@@ -1182,6 +1182,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sbtp-l2"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
 name = "sbtp-relay"
 version = "0.1.0"
 dependencies = [

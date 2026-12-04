@@ -33,7 +33,8 @@ payload (duplicate keys are the classic parser differential).*
   new verbs, `meta` keys, body keys or `sbtp.*` kinds do not.
 - G3. `kind` is a text string of at most 64 bytes, two or more labels separated by `.`; a label is
   `[a-z][a-z0-9_]*`. The first label names whoever defines the kind; `sbtp` is reserved to this page.
-- G4. `edges` is an array of 0 to 64 edges, present when empty. *Attack bounded: one block fanning out
+- G4. `edges` is an array of 0 to 64 edges, present when empty, counted as encoded (repeats
+  included). *Attack bounded: one block fanning out
   into thousands of index rows and fetches.* More targets go through intermediate blocks.
 - G5. `body` is any item; its shape belongs to the kind. A reader that does not know the kind MAY use
   the edges and MUST NOT interpret the body. An `sbtp.*` kind this page does not define is unknown.
@@ -52,9 +53,10 @@ payload (duplicate keys are the classic parser differential).*
 - G8. `meta`, when present, is a non-empty map. A reader MUST ignore keys its verb does not define.
   Two edges with equal encodings are one edge: a reader MUST treat a repeat as a single edge.
 - G9. `rel` is one of: (1) a core verb (§4), one label; (2) another single label, a later core verb,
-  ignored by readers; (3) an extension verb, a text string of at most 64 bytes, two or more labels,
-  first label not `sbtp` (anyone mints one, no registry); (4) a byte string of 32 bytes, reserved for
-  verbs defined by blocks: accepted and ignored. Their definition is left to a later version.
+  ignored by readers; (3) an extension verb, two or more labels, first label not `sbtp` (anyone mints
+  one, no registry); (4) a byte string of 32 bytes, reserved for verbs defined by blocks: accepted and
+  ignored. Their definition is left to a later version. A text `rel` is at most 64 bytes. The single
+  label `sbtp` is an ordinary form (2) label.
 - G10. A core verb whose target form is outside its row in §4 makes the payload invalid. *Bug prevented:
   a `retracts` that the target's readers can never find through the relay.*
 - G11. No header parent is 32 zero bytes. *Bug prevented: coverage would force a verb onto a parent that
@@ -104,7 +106,9 @@ as active content (markup, script), and an automated agent MUST treat it as data
 
 ## 6. Validation order and errors
 
-Checks run in this order; the first failure gives the error.
+Checks run in this order; the first failure gives the error. A payload with several defects MUST be
+rejected. Only the step order fixes which error is reported: inside one step, including across the
+edges of step 5, it is not fixed.
 
 | Step | Rule | Error |
 |---|---|---|
@@ -112,40 +116,13 @@ Checks run in this order; the first failure gives the error.
 | 2 | §1 | `Truncated` (empty included), `TrailingBytes`, `Malformed` (not well-formed), `NonShortestForm`, `IndefiniteLength`, `Float`, `Tag`, `SimpleValue`, `MapKeyNotText`, `MapKeysUnsorted`, `DuplicateMapKey`, `InvalidUtf8`, `TooDeep` |
 | 3 | G1, G2, G3 | `BadEnvelope`, `UnsupportedGrammarVersion`, `InvalidKind` |
 | 4 | G4 | `BadEdges` (not an array), `TooManyEdges` |
-| 5 | Each edge in order: G6, G8, G9, G10, `span` on `cites` and `refutes` | `EdgeShape`, `EdgeTargetValue`, `ParentIndexOutOfRange`, `BlockTargetIsParent`, `BadMeta`, `InvalidVerb`, `TargetFormNotAllowed`, `BadSpan` |
+| 5 | Every edge: G6, G8, G9, G10, `span` on `cites` and `refutes` | `EdgeShape`, `EdgeTargetValue`, `ParentIndexOutOfRange`, `BlockTargetIsParent`, `BadMeta`, `InvalidVerb`, `TargetFormNotAllowed`, `BadSpan` |
 | 6 | G7 | `EdgeOrder` (a `p` lower than the previous one, or after a `block` edge), `UncoveredParent` |
 | 7 | §5, for `sbtp.note` | `BadNoteBody` |
+
+The test vectors are in `docs/test-vectors/l2-v1/`, described in `docs/test-vectors/README.md`.
 
 ## 7. Notes (non-normative)
 
 - A relay that denies a `retracts` or `supersedes` block (`451`) never announces it (`SPEC.md` §7): its
   readers keep seeing the target as live. A reader that needs retractions asks more than one relay.
-
-## 8. Test vectors (to create)
-
-Folder `docs/test-vectors/l2-v1/`. Each vector is `{name, parents: [hex], payload_hex, diag, expected}`,
-`expected` being `"valid"` or the error of §6. Names, by expected result:
-
-- `valid`: `no_parents_no_edges`; `one_in`; `note_claim` (the §5 example: two verbs on one parent,
-  `span`, `block` edge); `edges_64`; `extension_verb`; `unknown_single_label_verb`; `rel_32_bytes`;
-  `unknown_meta_key`; `span_on_refutes`; `span_on_in_ignored` (an undefined key on `in`);
-  `note_extra_body_key`; `unknown_sbtp_kind` (body not a map); `depth_16`.
-- Reader: `span_raw_text`, a `span` sliced from a raw UTF-8 target, expected the slice bytes.
-- §1: `empty`, `truncated`, `trailing_byte`, `reserved_info_28`, `non_shortest_int`,
-  `non_shortest_length`, `indefinite_array`, `float`, `tag`, `undefined`, `non_text_key`,
-  `unsorted_keys`, `duplicate_key`, `invalid_utf8`, `depth_17`.
-- `ZeroParent`: `zero_parent`. `BadEnvelope`: `not_a_map`, `missing_key`, `extra_key`.
-  `UnsupportedGrammarVersion`: `v_2`. `InvalidKind`: `kind_one_label`, `kind_uppercase`,
-  `kind_65_bytes`. `BadEdges`: `edges_map`. `TooManyEdges`: `edges_65`.
-- `EdgeShape`: `p_and_block`, `no_target`, `no_rel`, `extra_edge_key`. `EdgeTargetValue`: `p_negative`,
-  `block_31_bytes`. `ParentIndexOutOfRange`: `p_equals_n`. `BlockTargetIsParent`: `block_is_parent`.
-  `BadMeta`: `meta_empty`, `meta_not_map`. `InvalidVerb`: `rel_empty`, `rel_65_bytes`,
-  `rel_bad_label`, `rel_sbtp_prefix`, `rel_bytes_31`. `TargetFormNotAllowed`: `in_block`,
-  `retracts_block`, `refutes_block`. `BadSpan`: `span_length_0`, `span_negative`, `span_3_elements`,
-  `span_past_65535`.
-- `EdgeOrder`: `p_decreasing`, `causal_after_block`. `UncoveredParent`: `first_p_not_0`, `p_skips`,
-  `last_parent_missing`, `edges_empty_with_parent`. `BadNoteBody`: `note_text_missing`,
-  `note_text_bytes`, `note_body_array`.
-
-Each negative vector differs from a valid one in the targeted rule only, so it fails on that rule alone.
-Once the vectors exist, this list moves to the vector folder's README and this section points to it.

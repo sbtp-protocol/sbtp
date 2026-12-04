@@ -4,7 +4,7 @@ version = "0.0.0"
 publish = false
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "cargo-fuzz target for sbtp-core. How to run it: fuzz/README.md"
+description = "cargo-fuzz targets for sbtp-core and sbtp-l2. How to run them: fuzz/README.md"
 
 [package.metadata]
 cargo-fuzz = true
@@ -14,6 +14,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4.13"
 sbtp-core = { path = "../crates/sbtp-core", version = "0.1.0" }
+sbtp-l2 = { path = "../crates/sbtp-l2", version = "0.1.0" }
 
 [workspace]
 members = ["."]
@@ -21,6 +22,13 @@ members = ["."]
 [[bin]]
 name = "decode_block"
 path = "fuzz_targets/decode_block.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_l2"
+path = "fuzz_targets/decode_l2.rs"
 test = false
 doc = false
 bench = false

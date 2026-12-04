@@ -1,0 +1,7 @@
+{
+  "name": "v_2",
+  "parents": [],
+  "payload_hex": "a461760264626f647900646b696e646665782e646f6365656467657380",
+  "diag": "{\"v\": 2, \"body\": 0, \"kind\": \"ex.doc\", \"edges\": []}",
+  "expected": "UnsupportedGrammarVersion"
+}

@@ -1,0 +1,7 @@
+{
+  "name": "note_text_leading_bom",
+  "parents": [],
+  "payload_hex": "a461760164626f6479a1647465787468efbbbf68656c6c6f646b696e6469736274702e6e6f746565656467657380",
+  "diag": "{\"v\": 1, \"body\": {\"text\": \"\\u{feff}hello\"}, \"kind\": \"sbtp.note\", \"edges\": []}",
+  "expected": "valid"
+}

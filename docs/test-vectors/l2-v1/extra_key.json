@@ -1,0 +1,7 @@
+{
+  "name": "extra_key",
+  "parents": [],
+  "payload_hex": "a561760161780064626f647900646b696e646665782e646f6365656467657380",
+  "diag": "{\"v\": 1, \"x\": 0, \"body\": 0, \"kind\": \"ex.doc\", \"edges\": []}",
+  "expected": "BadEnvelope"
+}

@@ -1,0 +1,7 @@
+{
+  "name": "kind_64_bytes",
+  "parents": [],
+  "payload_hex": "a461760164626f647900646b696e64784065782e6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616165656467657380",
+  "diag": "{\"v\": 1, \"body\": 0, \"kind\": \"ex.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"edges\": []}",
+  "expected": "valid"
+}

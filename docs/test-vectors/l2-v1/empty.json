@@ -1,0 +1,7 @@
+{
+  "name": "empty",
+  "parents": [],
+  "payload_hex": "",
+  "diag": "<empty payload>",
+  "expected": "Truncated"
+}
