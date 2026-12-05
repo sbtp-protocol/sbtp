@@ -76,6 +76,7 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
 | JavaScript `@sbtp/mine` (separate package, client repository): parallel proof of work | ≤ 250 lines; the secret key never enters a worker |
 | JavaScript `@sbtp/request` (separate package, client repository): signed requests that are not blocks | ≤ 250 lines, format in `REQUESTS.md` first |
 | JavaScript `@sbtp/index` (separate package, client repository): follow one relay into a local store, bounded local graph queries | ≤ 500 lines |
+| Relay API conformance suite (`conformance/`, black-box, any relay URL, no dependency) | ≤ 600 lines |
 | Notice follower `sbtp-follower` (separate or combined with the relay) | ≤ 500 lines |
 
 ## Decisions
@@ -160,3 +161,5 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
 - 2026-12-05: a local index, `@sbtp/index`, separate package, budget 500 lines: follows one relay into
   `node:sqlite` and answers bounded local queries (children, parents, ancestors, descendants, edges by
   relation, blocks by key, full-text search). The client keeps no graph functions.
+- 2026-12-05: a black-box conformance suite of the relay API, `conformance/`, budget 600 lines (measured
+  539): every relay implementation, this one included, is checked against `SPEC.md` by the same suite.
