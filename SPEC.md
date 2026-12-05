@@ -98,8 +98,10 @@ has checked that the buffer holds it. `len` is the buffer length.
 
 A relay checks the envelope (§4) and never reads the payload. It is reached under a base URL; a public
 relay is served over HTTPS (TLS MAY be terminated by a reverse proxy). Every response carries
-`Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: Location, Retry-After`. A relay MUST
-NOT answer with a redirect; a client MUST NOT follow one.
+`Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: Location, Retry-After`. `OPTIONS`
+gets `204` with `Access-Control-Allow-Methods: GET, PUT` and `Access-Control-Allow-Headers: content-type`,
+on a read-only relay too, so a browser sees its `405`. A relay MUST NOT answer with a redirect; a client
+MUST NOT follow one.
 
 **Positions.** A relay gives each block it stores for the first time a position: a u64, at least 1,
 strictly greater than every position it gave before, never reused, kept across restarts. Positions MAY
@@ -130,6 +132,7 @@ atomically.
 | `201 Created` | Valid and new: stored at a new position. SHOULD carry `Location: /sbtp/v1/block/{block_id}`. |
 | `200 OK` | Valid and already stored. The stored bytes are kept; no new position. |
 | `400` | F1 to F9, P1 or C1 failed. Error name from §4. |
+| `405` | `ReadOnly`: a read-only relay (it serves a copy it follows) accepts no `PUT`. Carries `Allow: GET`. |
 | `408` | `RequestTimeout`: the body did not arrive in time. |
 | `413` | `BodyTooLarge`: body over 65,909 bytes. |
 | `422` | `InvalidPublicKey` (C2) or `InvalidSignature` (C3). |
@@ -139,6 +142,7 @@ atomically.
 | `507` | `StorageFull`: valid and new, but over the disk quota. Nothing is stored. |
 
 A client MUST treat `200` and `201` as the same success. `PUT` is idempotent.
+A `400`, `405`, `413` or `422` is final: a client MUST NOT resend that block to that relay.
 
 ### `GET /sbtp/v1/block/{block_id}`
 
@@ -190,7 +194,8 @@ deduplicates by `block_id`. Response `200`, `application/json`, `Cache-Control: 
   created and kept as long as that store lives. A store restored from a backup or a copy MUST draw a new
   `relay_id`. A client that sees a `relay_id` other than the one its
   positions came from MUST drop those positions, resume from `0` and deduplicate by `block_id`.
-- `min_pow_difficulty`: `d` of C1 on `PUT`, 0 to 256. An author SHOULD read it before mining.
+- `min_pow_difficulty`: `d` of C1 on `PUT`, 0 to 256. An author SHOULD read it before mining. A read-only
+  relay (`405` on `PUT`) gives `0`.
 - `max_future_ms`: the P1 margin, in milliseconds.
 - `block_versions`: accepted Version values; read as `[1]` when absent.
 - `max_query_limit`: largest `/query` page, 1 to 1,000.
