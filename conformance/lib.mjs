@@ -9,7 +9,12 @@ import https from 'node:https';
 export const hex = (b) => Buffer.from(b).toString('hex');
 export const unhex = (s) => new Uint8Array(Buffer.from(s, 'hex'));
 
-// ---- BLAKE3, one chunk (input <= 1024 bytes), enough for the small blocks the suite builds.
+// ---- BLAKE3 limited to ONE chunk: key material of 0 to 1,024 bytes, so blocks of at most
+// 1,088 bytes (SPEC §2 hashes the block without its 64 signature bytes). No chunk tree, no
+// counter, no extended output: a 32-byte root of a single chunk is all `block_id` needs for the
+// blocks this suite builds (no parent or one or two, 16-byte payload: under 250 bytes). Longer
+// input throws; larger vectors are only PUT as given bytes, never hashed here, so their
+// block_id is not checked locally (the self-test below covers the vectors up to 1,088 bytes).
 // Node's crypto has no BLAKE3, and the frozen vectors cannot give a fresh block on every run
 // nor reach a relay whose min_pow_difficulty is above 0. Checked against the vectors at start.
 const IV = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];

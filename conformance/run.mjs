@@ -37,14 +37,17 @@ class Skip extends Error {}
 const skip = (why) => { throw new Skip(why); };
 const fail = (what) => { throw new Error(what); };
 const eq = (got, want, what) => { if (got !== want) fail(`${what}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`); };
-const counts = { PASS: 0, FAIL: 0, SKIP: 0 };
+const counts = { PASS: 0, FAIL: 0, SKIP: 0, WARN: 0 };
+const shoulds = [];
 
-async function check(section, name, fn) {
+/** A `SHOULD` check reports a failure as WARN, which leaves the exit code alone. */
+async function check(section, name, fn, level = 'MUST') {
+  if (level === 'SHOULD') shoulds.push(`§${section} ${name}`);
   let verdict = 'PASS', detail = '';
   try {
     detail = (await fn()) ?? '';
   } catch (e) {
-    [verdict, detail] = [e instanceof Skip ? 'SKIP' : 'FAIL', e.message];
+    [verdict, detail] = [e instanceof Skip ? 'SKIP' : level === 'SHOULD' ? 'WARN' : 'FAIL', e.message];
   }
   counts[verdict]++;
   console.log(`${verdict}  §${section.padEnd(4)} ${name}${detail ? `  (${detail})` : ''}`);
@@ -146,11 +149,14 @@ if (readOnly) {
 } else {
   if (d > 24) console.log(`note: min_pow_difficulty ${d} is slow to mine in pure JavaScript`);
   B0 = mine();
-  await check('5', 'PUT valid new block: 201 with Location: /sbtp/v1/block/{id}', async () => {
+  let location;
+  await check('5', 'PUT valid new block: 201', async () => {
     const r = await put(B0.bytes);
     eq(r.status, 201, 'status');
-    eq(r.headers.get('location'), `/sbtp/v1/block/${B0.id}`, 'Location (SHOULD)');
+    location = r.headers.get('location');
   });
+  await check('5', 'SHOULD: 201 carries Location: /sbtp/v1/block/{id}', async () =>
+    eq(location, `/sbtp/v1/block/${B0.id}`, 'Location'), 'SHOULD');
   await check('5', 'PUT the same block again: 200, no new position', async () => {
     const before = (await info()).last_position;
     eq((await put(B0.bytes)).status, 200, 'status');
@@ -338,5 +344,6 @@ await check('5', `no redirect among all ${seen.length} responses`, async () => {
   if (bad.length) fail(`${bad[0].status} on ${bad[0].path}`);
 });
 
-console.log(`\n${counts.PASS} passed, ${counts.FAIL} failed, ${counts.SKIP} skipped`);
+console.log(`\nSHOULD-level checks (WARN, exit code unaffected): ${shoulds.join('; ') || 'none'}`);
+console.log(`${counts.PASS} passed, ${counts.FAIL} failed, ${counts.WARN} warned, ${counts.SKIP} skipped`);
 process.exit(counts.FAIL ? 1 : 0);
