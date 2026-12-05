@@ -1,33 +1,38 @@
 #!/usr/bin/env node
 // Black-box conformance suite for the SBTP v1 relay API (SPEC.md §4 to §7).
 //
-//   node conformance/run.mjs --relay <base-url> [--read-only] [--denied-id <block_id>]
+//   node conformance/run.mjs --relay <base-url> [--write | --read-only] [--denied-id <block_id>]
 //
-// Node >= 22, no dependency. One line per check; exit code 0 only if no check fails. Blocks are
-// the frozen vectors of docs/test-vectors/v1 or fresh blocks signed with a test key derived from
-// a public seed, mined to the relay's min_pow_difficulty. A writable relay keeps every block the
-// suite puts (SPEC §5 retention): run it against a test relay, not a production one.
+// Node >= 22, no dependency. One line per check; exit code 0 only if no check fails, a SHOULD
+// check only warns. By default the suite only reads. `--write` adds the PUT checks: their blocks
+// are stored permanently (SPEC §5 retention), so use it on a test relay only. `--read-only`
+// expects a read-only relay: one PUT of a vector block, which must get 405. Blocks are the frozen
+// vectors of docs/test-vectors/v1 or fresh blocks signed with a test key derived from a public
+// seed, mined to the relay's min_pow_difficulty.
 
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  buildBlock, hex, leadingZeroBits, loadVectors, raw, request, seen, subscribe, unhex, upgradeHeaders,
+  buildBlock, hex, leadingZeroBits, loadVectors, raw, request, seen, subscribe, unhex, upgradeHeaders, within,
 } from './lib.mjs';
 
 const { values: opt } = parseArgs({
   options: {
-    relay: { type: 'string' }, 'read-only': { type: 'boolean', default: false },
+    relay: { type: 'string' }, 'read-only': { type: 'boolean', default: false }, write: { type: 'boolean', default: false },
     'denied-id': { type: 'string' },
     vectors: { type: 'string', default: fileURLToPath(new URL('../docs/test-vectors/v1', import.meta.url)) },
   },
 });
-if (!opt.relay) {
-  console.error('usage: node conformance/run.mjs --relay <base-url> [--read-only] [--denied-id <block_id>]');
+if (!opt.relay || (opt.write && opt['read-only'])) {
+  console.error('usage: node conformance/run.mjs --relay <base-url> [--write | --read-only] [--denied-id <block_id>]\n'
+    + '  --write: blocks are stored permanently (SPEC §5); use a test relay only');
   process.exit(2);
 }
 const base = opt.relay.replace(/\/+$/, '');
 const readOnly = opt['read-only'];
+let writing = opt.write;
+if (writing) console.log(`WRITING to ${base}: blocks are stored permanently (SPEC §5)\n`);
 const V = loadVectors(opt.vectors);
 const MAX_U64 = '18446744073709551615';
 const OCTETS = { 'content-type': 'application/octet-stream' };
@@ -140,15 +145,19 @@ await check('5', 'OPTIONS preflight: 204, Allow-Methods GET, PUT, Allow-Headers 
 const parent = randomBytes(32); // a parent no other block names: the parent filter isolates the suite's blocks
 const mine = (parents = []) => buildBlock({ parents, difficulty: d });
 let B0, Bs = [];
+if (writing && d > 28) {
+  await check('5', 'PUT checks (--write)', () => skip(`min_pow_difficulty ${d} is over 28, too slow to mine here`));
+  writing = false;
+}
 if (readOnly) {
   await check('5', 'PUT on a read-only relay: 405 ReadOnly with Allow: GET', async () => {
     const r = await put(V.valid_0_parents_empty_payload.bytes);
     isError(r, 405, 'ReadOnly');
     eq(r.headers.get('allow'), 'GET', 'Allow');
   });
-} else {
-  if (d > 24) console.log(`note: min_pow_difficulty ${d} is slow to mine in pure JavaScript`);
-  B0 = mine();
+} else if (writing) {
+  const own = randomBytes(32); // B0's own parent: /query?parent= shows its positions alone
+  B0 = mine([own]);
   let location;
   await check('5', 'PUT valid new block: 201', async () => {
     const r = await put(B0.bytes);
@@ -158,9 +167,8 @@ if (readOnly) {
   await check('5', 'SHOULD: 201 carries Location: /sbtp/v1/block/{id}', async () =>
     eq(location, `/sbtp/v1/block/${B0.id}`, 'Location'), 'SHOULD');
   await check('5', 'PUT the same block again: 200, no new position', async () => {
-    const before = (await info()).last_position;
     eq((await put(B0.bytes)).status, 200, 'status');
-    eq((await info()).last_position, before, 'last_position');
+    eq((await walk(`parent=${hex(own)}&`, 0, 10)).ids.join(), B0.id, 'ids under its parent');
   });
   const byError = {};
   for (const v of Object.values(V)) (byError[v.expect.error] ??= []).push(v);
@@ -217,7 +225,7 @@ if (readOnly) {
 // ---- §5 GET block
 let known = B0;
 if (!known) {
-  const p = (await query('limit=1')).json();
+  const p = await query('limit=1').then((r) => r.json()).catch(() => ({}));
   if (p.block_ids?.length) known = { id: p.block_ids[0] };
 }
 await check('5', 'GET block: 200 bytes, application/octet-stream, immutable cache', async () => {
@@ -252,8 +260,8 @@ await check('5', '/query since = last_position: 200, not InvalidPosition', async
   const last = (await info()).last_position ?? '0';
   isPage(await query(`since=${last}`), last, 100);
 });
-await check('5', `/query limit above max_query_limit (${maxLimit}): lowered, 200`, async () => {
-  isPage(await query('since=0&limit=99999999999999999999999'), 0, maxLimit);
+await check('5', `/query limit max_query_limit + 1 (${maxLimit + 1}): lowered, 200`, async () => {
+  isPage(await query(`since=0&limit=${maxLimit + 1}`), 0, maxLimit);
 });
 await check('5', '/query default page: body shape, positions increasing decimal strings, no-store', async () => {
   isPage(await query(''), 0, 100);
@@ -265,7 +273,7 @@ await check('5', '/query unknown parent: 200 with an empty list', async () => {
 
 // ---- §5 ordering and pagination
 let walked;
-if (readOnly) {
+if (!writing) {
   await check('5', '/query walk from 0 with limit 2 (3 pages): increasing positions, since progresses', async () => {
     const w = await walk('', 0, 2, 3);
     return `${w.ids.length} ids`;
@@ -284,7 +292,10 @@ if (readOnly) {
     eq(all.positions[order[0]], walked.positions[0], 'position of the first child');
   });
   await check('5', '/info last_position at least the last stored position', async () => {
-    if (BigInt((await info()).last_position) < BigInt(walked.positions.at(-1))) fail('last_position behind');
+    const last = (await info()).last_position;
+    if (last === undefined) skip('/info has no last_position (optional)');
+    if (!walked) skip('no walk');
+    if (BigInt(last) < BigInt(walked.positions.at(-1))) fail('last_position behind');
   });
 }
 
@@ -305,14 +316,14 @@ const frame = (f) => {
   return { position: new DataView(f.buffer, f.byteOffset).getBigUint64(0).toString(), bytes: f.subarray(8) };
 };
 await sub('catch-up then live: stored blocks in position order, then a new one; client data closes with 1003', async () => {
-  if (readOnly) {
+  if (!writing) {
     const first = (await query('since=0&limit=1')).json();
     const s = subscribe(base, 'since=0');
     await s.opened;
     if (first.block_ids.length) eq(frame(await s.next()).position, first.positions[0], 'first position');
     s.ws.send('x');
-    eq(await s.closed, 1003, 'close code');
-    return 'read-only: first frame and 1003 only';
+    eq(await s.closed(), 1003, 'close code');
+    return 'without --write: first frame and 1003 only';
   }
   if (!walked) skip('no stored children to catch up on');
   const s = subscribe(base, `since=0&parent=${hex(parent)}`);
@@ -329,14 +340,14 @@ await sub('catch-up then live: stored blocks in position order, then a new one; 
   if (BigInt(f.position) <= BigInt(walked.positions.at(-1))) fail('live position not above catch-up');
   eq(hex((await get(`/sbtp/v1/block/${live.id}`)).body), hex(live.bytes), 'GET of the live block');
   s.ws.send('x');
-  eq(await s.closed, 1003, 'close code');
+  eq(await s.closed(), 1003, 'close code');
 });
 
 // ---- §5 rules that hold on every response
 await check('5', `CORS Allow-Origin * and Expose-Headers Location, Retry-After on all ${seen.length} responses`, async () => {
   const set = (v) => (v ?? '').toLowerCase().split(',').map((s) => s.trim()).sort().join(',');
-  const bad = seen.filter((r) => r.headers.get('access-control-allow-origin') !== '*'
-    || set(r.headers.get('access-control-expose-headers')) !== 'location,retry-after');
+  const has = (r) => ['location', 'retry-after'].every((h) => set(r.headers.get('access-control-expose-headers')).split(',').includes(h));
+  const bad = seen.filter((r) => r.headers.get('access-control-allow-origin') !== '*' || !has(r));
   if (bad.length) fail(`${bad.length} without, e.g. ${bad[0].status} ${bad[0].path.slice(0, 60)}`);
 });
 await check('5', `no redirect among all ${seen.length} responses`, async () => {

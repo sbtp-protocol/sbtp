@@ -1,11 +1,18 @@
 // Helpers of the relay conformance suite: BLAKE3 for short blocks, block building, frozen
 // vectors, HTTP and WebSocket clients. Node >= 22 built-ins only, no dependency.
+// Test-only: the BLAKE3 below is not a general BLAKE3 and not for production use.
 
 import { createPrivateKey, createPublicKey, sign, randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 
+const fail = (what) => { throw new Error(what); };
+/** Rejects when `promise` takes longer than `ms`. */
+export const within = (promise, ms, what) => Promise.race([promise,
+  new Promise((_, reject) => setTimeout(() => reject(new Error(`${what}: no answer within ${ms} ms`)), ms).unref())]);
+/** Every response body is read up to this size; a larger one fails the check. */
+const MAX_BODY = 1 << 20;
 export const hex = (b) => Buffer.from(b).toString('hex');
 export const unhex = (s) => new Uint8Array(Buffer.from(s, 'hex'));
 
@@ -65,7 +72,7 @@ const words = (cv) => {
 const CONTEXT_KEY = chunk(new TextEncoder().encode('SBTP 2026-11-18 block_id v1'), IV, KEY_CONTEXT);
 
 /** spec §2: block_id of a block (its bytes without the 64 signature bytes). */
-export const blockId = (block) => words(chunk(block.subarray(0, block.length - 64), CONTEXT_KEY, KEY_MATERIAL));
+export const blockId = (block) => block.length < 118 ? fail('blockId: block under 118 bytes') : words(chunk(block.subarray(0, block.length - 64), CONTEXT_KEY, KEY_MATERIAL));
 
 export function leadingZeroBits(id) {
   let n = 0;
@@ -121,8 +128,14 @@ export function loadVectors(dir) {
 export const seen = [];
 
 export async function request(base, path, init = {}) {
-  const res = await fetch(base + path, { redirect: 'manual', ...init });
-  const body = new Uint8Array(await res.arrayBuffer());
+  const res = await fetch(base + path, { redirect: 'manual', signal: AbortSignal.timeout(10000), ...init });
+  const parts = [];
+  let size = 0;
+  for await (const part of res.body ?? []) {
+    if ((size += part.length) > MAX_BODY) fail(`${path}: response body over 1 MiB`);
+    parts.push(part);
+  }
+  const body = new Uint8Array(Buffer.concat(parts));
   const r = { status: res.status, headers: res.headers, body, path };
   r.json = () => JSON.parse(Buffer.from(body).toString('utf8'));
   seen.push(r);
@@ -143,7 +156,10 @@ export function raw(base, path, { method = 'GET', headers = {}, end = true, time
     req.on('upgrade', (_res, socket) => { clearTimeout(timer); socket.destroy(); resolve({ upgraded: true }); });
     req.on('response', (res) => {
       const parts = [];
-      res.on('data', (d) => parts.push(d));
+      res.on('data', (d) => {
+        parts.push(d);
+        if (parts.reduce((n, p) => n + p.length, 0) > MAX_BODY) { req.destroy(); reject(new Error(`${path}: response body over 1 MiB`)); }
+      });
       res.on('end', () => {
         clearTimeout(timer);
         req.destroy();
@@ -163,7 +179,7 @@ export const upgradeHeaders = () => ({
   'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
 });
 
-/** A `/subscribe` connection: `next()` gives the next binary frame, `closed` the close code. */
+/** A `/subscribe` connection: `next()` gives the next binary frame, `closed()` the close code. */
 export function subscribe(base, query) {
   const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/sbtp/v1/subscribe?${query}`);
   ws.binaryType = 'arraybuffer';
@@ -177,14 +193,14 @@ export function subscribe(base, query) {
     const w = waiting.shift();
     if (w) w(frame); else queue.push(frame);
   });
-  const opened = new Promise((resolve, reject) => {
+  const opened = within(new Promise((resolve, reject) => {
     ws.addEventListener('open', resolve);
     ws.addEventListener('error', () => reject(new Error('upgrade failed')));
-  });
+  }), 10000, 'WebSocket open');
   const next = (ms = 5000) => queue.length ? Promise.resolve(queue.shift()) : new Promise((resolve, reject) => {
     const w = (f) => { clearTimeout(timer); f ? resolve(f) : reject(new Error('connection closed')); };
     const timer = setTimeout(() => { waiting.splice(waiting.indexOf(w), 1); reject(new Error(`no frame within ${ms} ms`)); }, ms);
     waiting.push(w);
   });
-  return { ws, opened, closed, next };
+  return { ws, opened, closed: () => within(closed, 10000, 'WebSocket close'), next };
 }
