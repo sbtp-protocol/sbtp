@@ -147,7 +147,7 @@ A `400`, `405`, `413` or `422` is final: a client MUST NOT resend that block to 
 ### `GET /sbtp/v1/block/{block_id}`
 
 `200` with the stored bytes as `application/octet-stream` and `Cache-Control: public, max-age=31536000,
-immutable`; `404` `NotFound`; `400` `InvalidParameter` for a malformed identifier; `451` `Denied`. A relay
+immutable`; `404` `NotFound`; `400` `InvalidParameter` for a malformed identifier; `451` `Denied` or `DeniedKey`. A relay
 MUST serve only bytes that pass §4 for that `block_id`. A `404` means this relay never stored the block
 (retention, §5); it says nothing about other relays.
 
@@ -158,7 +158,8 @@ Lists stored blocks in position order, oldest first. Parameters, all optional:
 - `parent`: one `block_id`; only blocks that have it among their Parents. Without it, every block.
 - `since`: a position, decimal, at most 20 digits (default `0`); only blocks with a greater position. A
   value above 2^64 − 1 is `InvalidParameter`.
-- `limit`: integer, at least 1, default 100; a value above `max_query_limit` is lowered to it.
+- `limit`: decimal digits only, at least 1, default 100; a value above `max_query_limit`, whatever its
+  number of digits, is lowered to it.
 
 An unknown, repeated or malformed parameter gets `400` `InvalidParameter`. A position greater than every
 position the relay has given (denied blocks included) gets `400` `InvalidPosition`, never an empty page: the client resumes from `0` and
