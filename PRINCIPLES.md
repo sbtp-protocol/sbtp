@@ -75,6 +75,7 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
 | JavaScript `@sbtp/l2` (separate package, client repository) | ≤ 460 lines; no dependency on the client SDK, none the other way |
 | JavaScript `@sbtp/mine` (separate package, client repository): parallel proof of work | ≤ 250 lines; the secret key never enters a worker |
 | JavaScript `@sbtp/request` (separate package, client repository): signed requests that are not blocks | ≤ 250 lines, format in `REQUESTS.md` first |
+| JavaScript `@sbtp/index` (separate package, client repository): follow one relay into a local store, bounded local graph queries | ≤ 500 lines |
 | Notice follower `sbtp-follower` (separate or combined with the relay) | ≤ 500 lines |
 
 ## Decisions
@@ -156,3 +157,6 @@ object-storage mirrors, caches, demand-based eviction, detailed metrics, a home-
 - 2026-12-04: parallel mining and signed requests go into two optional packages, `@sbtp/mine` and
   `@sbtp/request`, with their own budgets, so the client stays small for every application that does not
   need them. Canonical JSON for requests follows RFC 8785 rather than a new format.
+- 2026-12-05: a local index, `@sbtp/index`, separate package, budget 500 lines: follows one relay into
+  `node:sqlite` and answers bounded local queries (children, parents, ancestors, descendants, edges by
+  relation, blocks by key, full-text search). The client keeps no graph functions.
